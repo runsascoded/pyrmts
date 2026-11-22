@@ -2,7 +2,7 @@
 name = "pyrmts-engine"
 version = "0.0.0"
 description = "Fused long-form pyramid build engine — windowed streaming local executor over polars."
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Ryan Williams", email = "ryan@runsascoded.com" }]
@@ -18,7 +18,7 @@ dependencies = [
     # PINNED for the same reason as polars: the Batch image installs this
     # package unpinned, and output bytes depend on the parquet writer. Core
     # `pyrmts` takes a range so consumers can bring their own pin.
-    "pyarrow==22.0.0",
+    "pyarrow==26.0.1",
     "click>=8",
 ]
 

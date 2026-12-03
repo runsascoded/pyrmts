@@ -1,4 +1,4 @@
-"""Multi-scan intervals at fleet scale (`specs/multiscan-out-of-core.md`, Phase 1):
+"""Multi-scan intervals at fleet scale (`specs/done/multiscan-out-of-core.md`, Phase 1):
 the SCD-2 gaps-and-islands kernel as a streaming, key-range-partitionable,
 one-scan-appendable library API over DuckDB.
 

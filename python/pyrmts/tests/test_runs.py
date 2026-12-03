@@ -1,4 +1,4 @@
-"""`pyrmts.runs` (`specs/multiscan-out-of-core.md` Phase 2): the streaming
+"""`pyrmts.runs` (`specs/done/multiscan-out-of-core.md` Phase 2): the streaming
 k-way merge of sorted runs with a per-identity reduce, against brute force,
 and against `pyrmts.intervals` rebuilds: base ⊕ per-scan deltas = rebuild
 (byte for byte), and tiered delta merges are associative."""

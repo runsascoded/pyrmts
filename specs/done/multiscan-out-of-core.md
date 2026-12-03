@@ -1,6 +1,6 @@
 # Multi-scan intervals at fleet scale: streaming output, key-range parallelism, one-scan append
 
-Status: **Phase 1 landed and accepted** (2026-10-08 / disky switchover 2026-10-09, see "Phase 1 — landed" below); **Phase 2 mechanism landed** (2026-10-09, `pyrmts.runs`, see "Phase 2 — landed"), adopted by disky's daily append (2026-10-09); real-data tier merge and compaction still to report. From disky's static name search.
+Status: **done** (2026-12-02). Phase 1 landed and was accepted on 2026-10-08, and disky switched over on 2026-10-09 (see "Phase 1 — landed"). Phase 2 landed on 2026-10-09 as `pyrmts.runs` (see "Phase 2 — landed"), and disky's daily append adopted it the same day. It is accepted on real data: a disky compaction is md5-equal to a full rebuild (see "Phase 2 — real data"). Origin: disky's static name search.
 
 ## Origin
 
@@ -104,9 +104,55 @@ disky's daily updates add a small sorted delta per scan and merge deltas under a
 - brute force over random inputs (dictionary keys, non-ASCII strings, duplicate identities within and across inputs, 1–5-row batches, key longer than identity) for all three reduce modes;
 - errors, and `row_group_spans` tiling.
 
-Throughput, **synthetic** (local, 4 runs × 500k rows, 8,192-row groups, string + int key): ~5M rows/s merged and written, with or without reduce. Not measured on disky's data.
+Throughput, **synthetic** (local, 4 runs × 500k rows, 8,192-row groups, string + int key): ~5M rows/s merged and written, with or without reduce. For real-data rates, end to end only, see "Phase 2 — real data".
 
-**disky adoption (2026-10-09, pinned 541bc8e):** the daily append runs on `pyrmts.runs` and is live on disky's dev site for the 2026-10-09 scan: 1.29M versions opened, 388K closed → 44.1M suffix rows (append 16 tasks × 3.5 min, shards 1.2 min); 175/175 checks equal brute force. Base ⊕ runs compaction is byte-identical to a full build on every shard and sidecar, **on disky's test fixture only**. Open: real-data tier-merge numbers (first carry), and the real-data compaction (before 32 days); move this spec to `done/` once those report.
+**disky adoption (2026-10-09, pinned 541bc8e):** the daily append runs on `pyrmts.runs` and is live on disky's dev site for the 2026-10-09 scan: 1.29M versions opened, 388K closed → 44.1M suffix rows (append 16 tasks × 3.5 min, shards 1.2 min); 175/175 checks equal brute force. Base ⊕ runs compaction is byte-identical to a full build on every shard and sidecar, **on disky's test fixture only**. The real-data results follow.
+
+### Phase 2 — real data (disky, reported 2026-12-02)
+
+**Acceptance: met, at small scale.**
+- Compaction: disky's r2 demo (`r2://disk-tree-demo`) compacted `static-names/2026-10-15` and 2 runs (58 scans) into `2026-10-15.c001`. This ran in its GHA daily ingest (run 43822507918, 2026-11-16) at disky 86cc9f3e1 and pyrmts 541bc8e.
+- Reference: an independent one-machine `static-names build -g 2026-10-15.c001 -r ranges.json -t 2026-11-16` over the same 58 scans, at the same SHAs, on an m6g.4xlarge. `/usr/bin/time -v`: 5:27 wall, 5.7 GB max RSS.
+- Result: 57 of the 59 common files match the md5s the compaction recorded. These include `sx/s0000.parquet` (`merge_sorted` with min `vt`), `catalog/cells.parquet` (`merge_parquets` with `'newest'`), and everything under `cintervals/`, `chist/`, `drill/`, `anchors/` and `names/`.
+- The other 2 differ only in fields outside the comparison: the bucket in `scans.json` (the R2 URL vs the local copy's path) and `s` in `catalog/meta.json`, which disky's acceptance excludes.
+- Re-checked here in `disky/tmp/r2-compact-accept/`: `md5-compare.txt`, `rebuild-md5s.txt` against `c001-compaction.json`, both JSON diffs, and the pyrmts archive SHA in the ingest log.
+
+**Scale.** This is 28.7M suffix rows in 1 shard: a 0.57 GiB generation with 44,643 catalog cells. Fleet compactions run the same `merge_sorted` once per key range (disky's `merge_shards`). At gcs scale (314 shards, 16B rows) they have been checked only for determinism, not against a rebuild: two independent gcs `c001` attempts, on different images, wrote identical md5s for all 314 `sx/` shards. The next larger checks each need the deployment owner's go and Ryan's:
+- OA r2 `2026-10-15r2b.c002` (139.7M rows), estimated by disky at about $1;
+- sampled ranges of cw or gcs.
+
+**Production merges (measured).** Source: disky's logs, cited by line in its 2026-12-02 message; every cited line was re-read here.
+- `merge_shards` times read, `merge_sorted` and write together, per key range, across N processes. The merge alone was never timed.
+- Rows are output rows; input rows aren't logged.
+- The catalog column is `merge_parquets` alone.
+
+| merge | date | inputs | rows out (shards) | jobs | `merge_shards` | catalog | machine |
+|---|---|---|---|---|---|---|---|
+| gcs `2026-10-08c` → `c001` | 10-24 | base + 5 (549.1 GiB read) | 15,964,000,310 (314) | 48 | 964.9 s | 29.6 s (6,682,624 cells) | n2-highmem-48 |
+| gcs `c001` → `c002` (candidate) | 10-27 | base + 4 (`sx` 161.0 GiB) | 16,162,177,789 (318) | 48 | 657.9 s | 27.7 s (7,910,504) | n2-highmem-48 |
+| cw `c001` → `c002` | 11-06 | base + 4 (`sx` 67.6 GiB) | 2,797,212,765 (62) | 48 | 220.9 s | 22.8 s (5,549,326) | not logged |
+| cw `c003` → `c004` | 11-26 | base + 5 (`sx` 127.5 GiB) | 6,382,587,143 (136) | 48 | 375.4 s | 54.2 s (13,528,220) | not logged |
+| OA r2 `r2b.c001` → `c002` | 11-15 | base + 2 | 139,723,593 (3) | 4 | 128.2 s | 0.3 s (104,521) | `-p 4` |
+| r2 demo `2026-10-15` → `c001` | 11-16 | base + 2 | 28,744,602 (1) | 4 | 21.7 s | 0.1 s (44,643) | GHA runner |
+| cw carry, 5 runs | 11-26 | 5 runs | 918,776,308 (20 ranges) | 5 | 806.8 s, then a 31.4 s cut | | |
+| gcs L3 carry, serial (before range parallelism) | 10-22 | 4 runs (78.5 GiB, all tiers) | | 1 | 3,817 s (whole shards tier) | 4 s | spot n2-highmem-32 |
+
+**Derived from the table (arithmetic, not measured).**
+- Output rows per job-second, counting read, merge and write: 228K–512K. By merge: gcs 345K and 512K; cw 264K and 354K; r2 272K and 331K; cw carry 228K.
+- The synthetic benchmark above did about 5M rows/s merged and written in one process. Nobody has profiled the 10–20× gap. Candidate causes: real rows are wider; reads are zstd parquet from staged disk; 48 jobs share 48 vCPUs.
+- The merge's peak RSS was never measured. Whole-process-tree samples logged near the shards window:
+  - gcs `c002`: 51.6 GiB, with a running peak of 102.5 GiB that includes the intervals step;
+  - cw `c004`: 49.3 GiB, running peak 52.0 GiB;
+  - OA r2 `c002`: 9.6 GiB.
+
+**Problems: none in `pyrmts.runs`.**
+- disky searched the gcs, cw, r2 and hf logs for `merge_sorted`'s three errors, pyrmts tracebacks, `MemoryError`, `BrokenProcessPool` and nonzero `oom_kill`.
+- The failures near merges were elsewhere: a DuckDB OOM in `merge_drills`, and a cw `BrokenProcessPool` after shards, catalog and anchors had finished.
+- `merge_cdeltas` (the `cdelta` reduce) has no production caller yet.
+
+**Follow-ups disky suggested (not done):**
+- Key-range-parallel merge upstream. disky's `merge_shards` cuts the key space at `(s, path)` bounds taken from footer stats, then runs one `merge_sorted` per range per process, reading 65,536-row batches.
+- Counters inside `merge_sorted` for rows in, rows out and time spent merging, separate from read and write. These would also explain the throughput gap above.
 
 **Not done:** pyrmts' own consumer, the engine's consolidation of already-sorted shards (`engine-incremental-consolidation.md` Direction 1), still re-sorts. `merge_sorted(..., reduce=None)` is its mechanism; wiring it in is separate work. Zero-decode row-group concatenation is not attempted.
 

@@ -1,4 +1,4 @@
-"""`pyrmts.intervals` (`specs/multiscan-out-of-core.md` Phase 1): the DuckDB
+"""`pyrmts.intervals` (`specs/done/multiscan-out-of-core.md` Phase 1): the DuckDB
 interval kernel vs a sequential-ingest oracle, change vs carried columns,
 key-range pieces vs brute force, range-union = whole, append = rebuild (byte
 for byte), exact row groups, and order-insensitive digests."""

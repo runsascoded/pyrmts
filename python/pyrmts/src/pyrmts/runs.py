@@ -1,4 +1,4 @@
-"""Sorted-run merge (`specs/multiscan-out-of-core.md`, Phase 2): a streaming
+"""Sorted-run merge (`specs/done/multiscan-out-of-core.md`, Phase 2): a streaming
 k-way merge of runs that share a sort key, with a per-identity reduce.
 
 The mechanism under tiered (Bentley–Saxe / binary-counter) run merging:

@@ -150,9 +150,9 @@ Throughput, **synthetic** (local, 4 runs × 500k rows, 8,192-row groups, string 
 - The failures near merges were elsewhere: a DuckDB OOM in `merge_drills`, and a cw `BrokenProcessPool` after shards, catalog and anchors had finished.
 - `merge_cdeltas` (the `cdelta` reduce) has no production caller yet.
 
-**Follow-ups disky suggested (not done):**
-- Key-range-parallel merge upstream. disky's `merge_shards` cuts the key space at `(s, path)` bounds taken from footer stats, then runs one `merge_sorted` per range per process, reading 65,536-row batches.
-- Counters inside `merge_sorted` for rows in, rows out and time spent merging, separate from read and write. These would also explain the throughput gap above.
+**Follow-ups disky suggested:**
+- Key-range-parallel merge upstream (not done). disky's `merge_shards` cuts the key space at `(s, path)` bounds taken from footer stats, then runs one `merge_sorted` per range per process, reading 65,536-row batches.
+- Counters: **landed (2026-12-03).** `merge_sorted(..., stats=MergeStats())` and `merge_parquets(..., stats=)` fill `inputs`, `batches_in`, `rows_in`, `rows_out` and `max_buffered_rows` (each input's current batch plus the rows pending at the frontier). They also split wall time three ways: `read_s` (inside the input iterators, i.e. parquet read and decode), `merge_s` (concat, cuts, sort, reduce) and `out_s` (the consumer's time between batches, i.e. the write). Tests use a fake clock and require the split to be exact. No real data has run with them yet: the throughput gap above stays unexplained until disky logs them.
 
 **Not done:** pyrmts' own consumer, the engine's consolidation of already-sorted shards (`engine-incremental-consolidation.md` Direction 1), still re-sorts. `merge_sorted(..., reduce=None)` is its mechanism; wiring it in is separate work. Zero-decode row-group concatenation is not attempted.
 

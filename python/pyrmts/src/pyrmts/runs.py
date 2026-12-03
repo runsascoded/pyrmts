@@ -12,6 +12,9 @@ shards (disjoint inputs, no reduce).
   other column must agree, else it raises), or `'newest'` (the row from the
   newest input). Resident memory is about one batch per input plus what's
   pending at the merge frontier.
+- `MergeStats`: counters a merge fills (rows in / out, batches, the most rows
+  buffered, and wall seconds split into reading inputs, merging, and the
+  consumer's time between batches).
 - `parquet_batches`: a parquet's row groups as batches (the usual input).
 - `row_group_spans`: a written parquet's per-row-group byte span, for sidecars.
 
@@ -21,7 +24,9 @@ output's bytes depend only on its rows.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 from typing import Literal
 
 import pyarrow as pa
@@ -32,6 +37,33 @@ Agg = Literal['min', 'max']
 Reduce = Mapping[str, Agg] | Literal['newest'] | None
 
 SRC = '__src'
+
+
+@dataclass
+class MergeStats:
+    """Counters `merge_sorted` fills while it runs: pass one in, and read it once
+    the stream is exhausted (or closed).
+
+    - `inputs`, `batches_in` (empty ones included), `rows_in`, `rows_out`.
+    - `max_buffered_rows`: the most rows held across all inputs at a frontier
+      step, i.e. each input's current batch plus the rows pending at the
+      frontier: the merge's own working set.
+    - Wall seconds, split three ways that sum to the stream's life (first
+      `next()` to exhaustion or close):
+      - `read_s`: inside the inputs' iterators (for `merge_parquets`: reading,
+        decompressing and decoding row groups);
+      - `merge_s`: in the merge itself (dictionary decode, concatenation,
+        frontier cuts, sort, reduce);
+      - `out_s`: outside the stream between batches, i.e. the consumer's time
+        (writing, under `write_exact_row_groups`)."""
+    inputs: int = 0
+    batches_in: int = 0
+    rows_in: int = 0
+    rows_out: int = 0
+    max_buffered_rows: int = 0
+    read_s: float = 0.0
+    merge_s: float = 0.0
+    out_s: float = 0.0
 
 
 def parquet_batches(path: str | Path, columns: Sequence[str] | None = None) -> Iterator[pa.RecordBatch]:
@@ -133,6 +165,7 @@ def merge_sorted(
     *,
     identity: Sequence[str] | None = None,
     reduce: Reduce = None,
+    stats: MergeStats | None = None,
 ) -> Iterator[pa.RecordBatch]:
     """Merge `inputs` (oldest first), each sorted by `key` ascending (strings
     in code-point order; no nulls in `key`), into one stream sorted by `key`.
@@ -153,7 +186,9 @@ def merge_sorted(
     frontier is the smallest last-identity over inputs not yet exhausted;
     every buffered row before it is final (all inputs are past it), so it is
     sorted, reduced and emitted, and the inputs at the frontier read their
-    next batch. An input whose batches go backwards raises."""
+    next batch. An input whose batches go backwards raises.
+
+    `stats`: a `MergeStats` to fill (counts, and where the time went)."""
     key = list(key)
     ident = list(identity) if identity is not None else key
     if key[:len(ident)] != ident:
@@ -168,17 +203,31 @@ def merge_sorted(
     elif reduce not in (None, 'newest'):
         raise ValueError(f"merge_sorted: reduce must be a mapping, 'newest' or None, got {reduce!r}")
 
+    st = stats if stats is not None else MergeStats()
+    st.inputs = len(inputs)
     its = [iter(x) for x in inputs]
     bufs: list[pa.Table | None] = [None] * len(its)
     last: list[tuple | None] = [None] * len(its)
     done = [False] * len(its)
     schema: pa.Schema | None = None
+    # Wall time inside this generator (reads included); `merge_s` is this less
+    # `read_s`. `t_in`: when control last came back to the generator.
+    inside = 0.0
+    t_in = perf_counter()
 
     def load(j: int) -> None:
         nonlocal schema
-        for b in its[j]:
+        while True:
+            t0 = perf_counter()
+            b = next(its[j], None)
+            st.read_s += perf_counter() - t0
+            if b is None:
+                done[j] = True
+                return
+            st.batches_in += 1
             if b.num_rows == 0:
                 continue
+            st.rows_in += b.num_rows
             t = _decode(pa.Table.from_batches([b]))
             if schema is None:
                 schema = t.schema
@@ -193,39 +242,56 @@ def merge_sorted(
             last[j] = _key_at(t, t.num_rows - 1, key)
             bufs[j] = t if bufs[j] is None else pa.concat_tables([bufs[j], t])
             return
-        done[j] = True
 
-    def emit(parts: list[pa.Table]) -> Iterator[pa.RecordBatch]:
+    def emit(parts: list[pa.Table]) -> list[pa.RecordBatch]:
         parts = [p for p in parts if p.num_rows]
         if not parts:
-            return
+            return []
         # `'newest'` orders an identity's rows by input before the rest of the
         # key, so the newest input's row is the group's last.
         order = [*ident, SRC, *key[len(ident):]] if reduce == 'newest' else [*key, SRC]
         t = pa.concat_tables(parts).sort_by([(c, 'ascending') for c in order])
         if reduce is not None:
             t = _reduce(t, ident, reduce)
-        yield from t.drop_columns([SRC]).combine_chunks().to_batches()
+        st.rows_out += t.num_rows
+        return t.drop_columns([SRC]).combine_chunks().to_batches()
 
-    for j in range(len(its)):
-        load(j)
-    while True:
-        live = [j for j in range(len(its)) if not done[j]]
-        if not live:
-            yield from emit([b for b in bufs if b is not None])
-            return
-        frontier = min(last[j][:len(ident)] for j in live)
-        parts = []
-        for j, b in enumerate(bufs):
-            if b is None:
-                continue
-            cut = _bisect(b, ident, frontier)
-            parts.append(b.slice(0, cut))
-            bufs[j] = b.slice(cut) if cut < b.num_rows else None
-        yield from emit(parts)
-        for j in live:
-            if last[j][:len(ident)] == frontier:
-                load(j)
+    def out(batches: list[pa.RecordBatch]) -> Iterator[pa.RecordBatch]:
+        nonlocal inside, t_in
+        for b in batches:
+            now = perf_counter()
+            inside += now - t_in
+            st.merge_s = inside - st.read_s
+            try:
+                yield b
+            finally:
+                t_in = perf_counter()
+                st.out_s += t_in - now
+
+    try:
+        for j in range(len(its)):
+            load(j)
+        while True:
+            st.max_buffered_rows = max(st.max_buffered_rows, sum(b.num_rows for b in bufs if b is not None))
+            live = [j for j in range(len(its)) if not done[j]]
+            if not live:
+                yield from out(emit([b for b in bufs if b is not None]))
+                return
+            frontier = min(last[j][:len(ident)] for j in live)
+            parts = []
+            for j, b in enumerate(bufs):
+                if b is None:
+                    continue
+                cut = _bisect(b, ident, frontier)
+                parts.append(b.slice(0, cut))
+                bufs[j] = b.slice(cut) if cut < b.num_rows else None
+            yield from out(emit(parts))
+            for j in live:
+                if last[j][:len(ident)] == frontier:
+                    load(j)
+    finally:
+        inside += perf_counter() - t_in
+        st.merge_s = inside - st.read_s
 
 
 def merge_parquets(
@@ -235,6 +301,8 @@ def merge_parquets(
     identity: Sequence[str] | None = None,
     reduce: Reduce = None,
     columns: Sequence[str] | None = None,
+    stats: MergeStats | None = None,
 ) -> Iterator[pa.RecordBatch]:
     """`merge_sorted` over parquet files (oldest first), row group by row group."""
-    return merge_sorted([parquet_batches(p, columns) for p in paths], key, identity=identity, reduce=reduce)
+    return merge_sorted([parquet_batches(p, columns) for p in paths], key, identity=identity, reduce=reduce,
+                        stats=stats)

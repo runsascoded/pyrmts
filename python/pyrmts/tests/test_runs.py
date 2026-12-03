@@ -23,7 +23,8 @@ from pyrmts.intervals import (  # noqa: E402
     write_exact_row_groups,
     write_query,
 )
-from pyrmts.runs import merge_parquets, merge_sorted, row_group_spans  # noqa: E402
+import pyrmts.runs as runs  # noqa: E402
+from pyrmts.runs import MergeStats, merge_parquets, merge_sorted, row_group_spans  # noqa: E402
 
 KEYS = ['depth', 'path']
 STATE = ['size', 'n']
@@ -204,6 +205,51 @@ def test_merge_errors():
         list(merge_sorted([pa.table({'k': [None, 1]}).to_batches()], ['k']))
     with pytest.raises(ValueError, match=r"reduce columns \['k'\] are identity columns"):
         list(merge_sorted([t.to_batches()], ['k'], reduce={'k': 'min'}))
+
+
+def _stats_inputs() -> list[list[pa.RecordBatch]]:
+    """A: `k` 1, 2 | 3, 4 (two batches); B: `k` 2, 5. Steps: A[1 2] B[2 5]
+    buffered (4) → emit 1, A reads → A[2 3 4] B[2 5] (5) → emit 2 2 3 (→ one
+    row 2), A ends → A[4] B[5] (2) → emit 4, B ends → B[5] (1) → emit 5."""
+    return [
+        [pa.record_batch({'k': [1, 2], 'v': [10, 20]}), pa.record_batch({'k': [3, 4], 'v': [30, 40]})],
+        [pa.record_batch({'k': [2, 5], 'v': [21, 50]})],
+    ]
+
+
+def test_merge_stats_counts():
+    st = MergeStats()
+    got = [r for b in merge_sorted(_stats_inputs(), ['k'], reduce={'v': 'min'}, stats=st) for r in b.to_pylist()]
+    assert got == [{'k': 1, 'v': 10}, {'k': 2, 'v': 20}, {'k': 3, 'v': 30}, {'k': 4, 'v': 40}, {'k': 5, 'v': 50}]
+    assert (st.inputs, st.batches_in, st.rows_in, st.rows_out, st.max_buffered_rows) == (2, 3, 6, 5, 5)
+
+
+def test_merge_stats_time_split(monkeypatch):
+    """A fake clock that only the inputs (1 s per batch) and the consumer
+    (100 s per batch) advance: the split is exact, and the merge's own share
+    is zero, also when the consumer stops early."""
+    clock = [0.0]
+    monkeypatch.setattr(runs, 'perf_counter', lambda: clock[0])
+
+    def ticking(batches):
+        for b in batches:
+            clock[0] += 1
+            yield b
+
+    st = MergeStats()
+    n = 0
+    for _ in merge_sorted([ticking(bs) for bs in _stats_inputs()], ['k'], reduce={'v': 'min'}, stats=st):
+        clock[0] += 100
+        n += 1
+    assert (n, st.read_s, st.merge_s, st.out_s, clock[0]) == (4, 3.0, 0.0, 400.0, 403.0)
+
+    clock[0] = 0.0
+    st = MergeStats()
+    stream = merge_sorted([ticking(bs) for bs in _stats_inputs()], ['k'], reduce={'v': 'min'}, stats=st)
+    next(stream)
+    clock[0] += 100
+    stream.close()
+    assert (st.rows_out, st.read_s, st.merge_s, st.out_s) == (1, 2.0, 0.0, 100.0)
 
 
 def test_row_group_spans_tile_the_data_pages(tmp_path):

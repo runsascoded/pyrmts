@@ -19,10 +19,12 @@ jobs:
       - name: Test
         run: uv run --frozen pytest -q
 
-  # Core `pyrmts` takes a pyarrow range (consumers bring their own pin:
-  # crashes is on 21). The job above runs it on the range's top (the lock's
-  # pyarrow, the engine's pin: 26); this one on its floor, without the engine,
-  # so its cross-package tests skip.
+  # Core `pyrmts` and `pyrmts-engine` take pyarrow ranges (consumers bring
+  # their own pin: crashes is on 21, ctbk on 22, disky on 26). The job above
+  # runs everything on the ranges' top (the lock's pyarrow, 26); the two
+  # below run on the floors: core alone on 21 (its cross-package tests
+  # skip), and the whole workspace on 22 (the engine's floor, and its base
+  # image's pin), with every other dependency at the lock's version.
   core-pyarrow-floor:
     runs-on: ubuntu-latest
     defaults:
@@ -37,3 +39,21 @@ jobs:
           uv pip install -p .venv-core 'pyarrow==21.0.0' './pyrmts[test]'
       - name: Test
         run: .venv-core/bin/python -m pytest -q pyrmts/tests
+
+  engine-pyarrow-floor:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install the workspace on pyarrow 22 (other deps from the lock)
+        run: |
+          uv export --frozen --all-packages --extra test --extra duckdb --no-emit-workspace --no-hashes -o lock-reqs.txt
+          grep -v '^pyarrow==' lock-reqs.txt > lock-reqs-no-pyarrow.txt
+          uv venv -p 3.12 .venv-floor
+          uv pip install -p .venv-floor -r lock-reqs-no-pyarrow.txt 'pyarrow==22.0.0' \
+            -e ./pyrmts -e ./pyrmts_engine -e ./pyrmts_ops -e ./pyrmts_pulumi
+      - name: Test
+        run: .venv-floor/bin/python -m pytest -q

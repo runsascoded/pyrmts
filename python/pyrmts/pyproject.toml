@@ -10,8 +10,8 @@ dependencies = [
     # A RANGE, not a pin: a consumer's own byte-reproducibility pin decides
     # its pyarrow (crashes is on 21, ctbk on 22, disky on 26), and the core
     # works across the range: CI runs the core suite on each end. The exact
-    # pin lives where reproducibility is load-bearing: `pyrmts-engine` (the
-    # Batch image).
+    # pin lives where the bytes are made: each consumer's lock and images,
+    # and the engine's base image (`pyrmts_engine/Dockerfile`).
     "pyarrow>=21,<27",
     "pyyaml>=6",
 ]

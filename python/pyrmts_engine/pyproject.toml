@@ -15,10 +15,13 @@ dependencies = [
     # `on` column, tolerated by 1.41, `DuplicateError` on 1.44). Bump this
     # deliberately and re-validate the image, never incidentally.
     "polars==1.44.1",
-    # PINNED for the same reason as polars: the Batch image installs this
-    # package unpinned, and output bytes depend on the parquet writer. Core
-    # `pyrmts` takes a range so consumers can bring their own pin.
-    "pyarrow==26.0.1",
+    # A RANGE, like core `pyrmts`: output bytes depend on the parquet writer,
+    # so the exact version is pinned where the bytes are made, not here.
+    # The base image (`Dockerfile`, `ARG PYARROW`) pins it, and each
+    # consumer pins it in its own lock and images. ctbk writes on 22 (25
+    # SIGSEGVed on Graviton Lambda); disky on 26 (Marin needs >= 23). One
+    # exact pin here can't satisfy both. CI runs the engine on each end.
+    "pyarrow>=22,<27",
     "click>=8",
 ]
 

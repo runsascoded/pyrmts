@@ -21,7 +21,12 @@ WORKDIR /opt/pyrmts
 COPY python/pyrmts/ pyrmts/
 COPY python/pyrmts_engine/ pyrmts_engine/
 
-RUN pip install --no-cache-dir './pyrmts[s3]' './pyrmts_engine[batch]'
+# The image pins pyarrow, since output bytes depend on the parquet writer;
+# the package itself takes a range. 22.0.0 is the version validated on
+# Graviton (25.0.0's parallel parquet-decode SIGSEGVed on Graviton Lambda,
+# ctbk 2026-07-29). Override with `--build-arg PYARROW=...`.
+ARG PYARROW=22.0.0
+RUN pip install --no-cache-dir './pyrmts[s3]' './pyrmts_engine[batch]' "pyarrow==${PYARROW}"
 
 # Fargate/aarch64 runtime hardening (ctbk first-smoke findings 5-6):
 # - faulthandler turns mute SIGSEGVs (exit 139) into tracebacks;

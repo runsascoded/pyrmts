@@ -1,6 +1,6 @@
 # pyrmts engine capability: id-map-keyed identity rollup (canonical `s:` rows)
 
-Status: **done** (2026-09-14) — all pyrmts-side deliverables landed and tested: Python transform + config, JS config twin, and the `pyrmts-engine canonicalize` driver (suites green: `pyrmts` 130, `pyrmts_ops` 50, `pyrmts_engine` 124, JS 553). The only open item is ctbk's own adoption (their repo). The pyrmts-side half of the one-vocab design accepted by both sessions in [`../ctbk-serve-time-canonicalization.md`](../ctbk-serve-time-canonicalization.md). ctbk owns the ingest change (emit raw `s:<raw_id>` instead of canonical) and the serve/audit UI; pyrmts owns exactly **one** capability, quoted from that spec:
+Status: **done** (2026-09-14) — all pyrmts-side deliverables landed and tested: Python transform + config, JS config twin, and the `pyrmts-engine canonicalize` driver (suites green: `pyrmts` 130, `pyrmts_ops` 50, `pyrmts_engine` 124, JS 553). The only open item is ctbk's own adoption (their repo). The pyrmts-side half of the one-vocab design accepted by both sessions in [`../ctbk-serve-time-canonicalization.md`](./ctbk-serve-time-canonicalization.md). ctbk owns the ingest change (emit raw `s:<raw_id>` instead of canonical) and the serve/audit UI; pyrmts owns exactly **one** capability, quoted from that spec:
 
 > given the id-map, emit one summed canonical `s:` row per canonical class present in a shard (a declared pyramid input → DVX dep, shard-scoped invalidation).
 

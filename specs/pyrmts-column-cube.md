@@ -1,6 +1,6 @@
 # Column-cube: pivot nested categorical axes into materialized rollup columns
 
-Status: **proposed — tabled** (2026-09-13). Captured for later; not scheduled. Cross-consumer (crashes + ctbk). Companion thinking to [`ctbk-serve-time-canonicalization.md`](./ctbk-serve-time-canonicalization.md) — same monoid-rollup primitive, applied to the *column* axis instead of the identity/geo *row* axis.
+Status: **proposed — tabled** (2026-09-13). Captured for later; not scheduled. Cross-consumer (crashes + ctbk). Companion thinking to [`ctbk-serve-time-canonicalization.md`](./done/ctbk-serve-time-canonicalization.md) — same monoid-rollup primitive, applied to the *column* axis instead of the identity/geo *row* axis.
 
 ## Motivation
 

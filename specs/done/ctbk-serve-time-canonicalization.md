@@ -1,6 +1,11 @@
 # Serve-time station canonicalization: raw-id leaves + id-map rollup
 
-Status: proposed (2026-09-13). From the ctbk session. Companion to ctbk's
+Status: done (closed 2026-12-23). The id-map identity rollup landed in
+pyrmts b5846c1 (2026-09-13), with the `pyrmts-engine canonicalize` driver in
+b767d35. ctbk adopted it: `identityRollup` in its `rides-{start,end}` configs,
+and `canon.ts`, `?raw=1` and `/merge-review` in its API.
+
+Originally proposed 2026-09-13 by the ctbk session. Companion to ctbk's
 `specs/deversion-clean-slate.md` and the harmonize co-activity fix
 (`ctbk/stations/harmonize.py`, 2026-09-13). Grounded in `ctbk/pyramid_cascade/
 rides_source.py` + `configs/pyramids/station-vocab.json` (ctbk) and

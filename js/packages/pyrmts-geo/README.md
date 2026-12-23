@@ -166,8 +166,10 @@ Pure-bigint S2 cell-id math (no `s2js` dep at runtime): the base-level descendan
 
 ## Consumers
 
-- **[`ctbk`](https://github.com/ryan-williams/ctbk)** — bike-share rides + station availability. Uses `s2Index` for multi-resolution station-set covers.
-- **[`nj-crashes`](https://github.com/hudcostreets/nj-crashes)** — NJ State Police fatal + NJDOT crash data, with a Hudson County map view. On S2 since 2026-08-23 (own H3→S2 migration; prod serves S2 `l4..l21`, worker speaks only S2). Its cell-id range math (`cells-api/src/s2-range.ts`) is upstreamed here as `s2-range.ts`; adoption of the cover/planner half is specced in nj-crashes `specs/pyrmts-geo-adoption.md`.
+- **[`ctbk`](https://github.com/hudcostreets/ctbk.dev)**: bike-share rides and station availability. Its API plans geo queries with `planGeoQueryFromInventory` and `vocabCover`.
+- **[`nj-crashes`](https://github.com/hudcostreets/nj-crashes)**: NJ crash data on S2 `l4..l21`. It uses only the cell-id range math (`s2RangeForCell`, `mergeRanges`, `intersectRanges`, token / level helpers), which it contributed as `s2-range.ts`. The cover/planner half isn't adopted yet; see its `specs/pyrmts-geo-adoption.md`.
+
+See [`USERS.md`](../../../USERS.md) for all users, with links to the code.
 
 ## See also
 

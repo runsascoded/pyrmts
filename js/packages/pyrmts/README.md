@@ -278,11 +278,7 @@ runs the planner + fetch + stitcher, returns
 
 ## Consumers
 
-- **[`ctbk`](https://github.com/ryan-williams/ctbk)** — bike-share rides +
-  station availability. Time + space (via `pyrmts-geo`); S2 multi-resolution
-  station-set covers; targetBin for FE-driven `/5min` queries.
-- **[`awair`](https://github.com/runsascoded/awair)** — environmental sensor
-  data (temp / CO2 / PM). Time-only.
+awair, ctbk, nj-crashes and disky: see [`USERS.md`](../../../USERS.md) for what each uses, with links to the code.
 
 ## See also
 

@@ -18,11 +18,11 @@ const ms = (iso: string): number => new Date(iso).getTime()
 // 10,000 rows of 1-minute data starting 2026-01-01T00:00Z, split into 4 RGs
 // of 2500 rows each. Big enough that metadata overhead doesn't dominate and
 // RG-skipping byte savings are observable.
-function multiRgParquet(scale = 1): Uint8Array {
+function multiRgParquet(scale = 1, n = 10_000): Uint8Array {
   const baseMs = ms('2026-01-01T00:00:00Z')
   const ts: bigint[] = []
   const value: number[] = []
-  for (let i = 0; i < 10_000; i++) {
+  for (let i = 0; i < n; i++) {
     ts.push(BigInt(baseMs + i * 60_000))
     value.push(i * scale)
   }
@@ -363,7 +363,7 @@ describe('fetchShardData: metadataCache', () => {
     const rows1 = await fetchShardData(storage, KEY, { trace: trace1, metadataCache })
     expect(calls.head).toBe(1)
     expect(trace1.filter(t => t.phase === 'metadata').length).toBeGreaterThan(0)
-    expect(calls.ifMatch.every(m => m === undefined)).toBe(true)      // cold path: no precondition
+    expect(calls.ifMatch.every(m => m === etag)).toBe(true)           // cold path: guarded by head's etag too
     expect([...metadataCache.keys()]).toEqual([KEY])
     expect(metadataCache.get(KEY)!.etag).toBe(etag)
 
@@ -390,5 +390,27 @@ describe('fetchShardData: metadataCache', () => {
     expect(calls.head).toBe(2)                                          // fallback re-headed
     expect(trace.filter(t => t.phase === 'metadata').length).toBeGreaterThan(0)
     expect(metadataCache.get(KEY)!.etag).not.toBe(stale)                // refreshed, not just evicted
+  })
+
+  test('a shard rewritten between head and the reads is re-read whole, not torn', async () => {
+    // awair's tip shards are rewritten every minute; a cold read that heads
+    // the old version and then range-reads the new one used to fail with
+    // "footer != PAR1" (or return a mix of both versions).
+    const inner = memStorage()
+    await inner.put(KEY, multiRgParquet())
+    const v2 = multiRgParquet(1, 12_000)
+    let heads = 0
+    const storage: Storage = {
+      ...inner,
+      async head(key) {
+        const h = await inner.head(key)
+        if (heads++ === 0) await inner.put(key, v2)
+        return h
+      },
+    }
+    const rows = await fetchShardData(storage, KEY)
+    expect(rows.length).toBe(12_000)
+    expect(rows).toEqual(await fetchShardData(inner, KEY))
+    expect(heads).toBe(2)                                               // retried from a fresh head
   })
 })

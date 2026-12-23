@@ -94,20 +94,46 @@ export async function fetchShardData(
       cache?.delete?.(key)
     }
   }
-  const head = await storage.head(key)
-  if (head === null) {
-    if (opts?.tolerate404) return []
-    throw new Error(`fetchShardData: object not found: ${key}`)
+  // Cold path: `head`, then footer and data ranges, each with `If-Match` on
+  // the head's etag (when the storage returns one). A shard rewritten between
+  // the `head` and a range read (e.g. a tip shard its writer replaces every
+  // minute) conflicts instead of yielding a torn read (a footer at the old
+  // size's offset, or ranges from two versions), and is re-read from a fresh
+  // `head`. A `trace` keeps the failed attempts' entries.
+  for (let attempt = 1; ; attempt++) {
+    const head = await storage.head(key)
+    if (head === null) {
+      if (opts?.tolerate404) return []
+      throw new Error(`fetchShardData: object not found: ${key}`)
+    }
+    try {
+      return await coldRead(storage, key, head, opts)
+    } catch (e) {
+      if (!(e instanceof EtagConflict) || attempt >= COLD_READ_ATTEMPTS) throw e
+    }
   }
+}
+
+// Cold reads of a shard that keeps changing underneath give up after this
+// many attempts, rethrowing the last `EtagConflict`.
+const COLD_READ_ATTEMPTS = 3
+
+async function coldRead(
+  storage: Storage,
+  key: string,
+  head: { size: number; etag?: string },
+  opts: FetchOptions | undefined,
+): Promise<Row[]> {
   // Phase tag flips from `metadata` → `data` after metadata is read. The
   // trace wrapper consults this mutable cell on each slice so the same
   // AsyncBuffer instance can emit correctly-tagged entries across phases.
   const phaseRef: { current: 'metadata' | 'data' } = { current: 'metadata' }
   const file = opts?.trace !== undefined
-    ? asyncBufferFromStorageTraced(storage, key, head.size, opts.trace, phaseRef)
-    : asyncBufferFromStorage(storage, key, head.size)
+    ? asyncBufferFromStorageTraced(storage, key, head.size, opts.trace, phaseRef, head.etag)
+    : asyncBufferFromStorage(storage, key, head.size, head.etag)
   const initialFetchSize = opts?.initialFetchSize ?? DEFAULT_INITIAL_FETCH_SIZE
   const metadata = await parquetMetadataAsync(file, { initialFetchSize })
+  const cache = opts?.metadataCache
   if (cache !== undefined && head.etag !== undefined) {
     cache.set(key, { etag: head.etag, size: head.size, metadata })
   }

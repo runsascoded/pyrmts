@@ -14,10 +14,10 @@ response shapes (the fan-out driver parses them) — lives here."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
-from pyrmts import Pyramid
+from pyrmts import Pyramid, floor_to_span, parse_duration
 from pyrmts_engine import ShardIndex, decode_gap, run_extension_fill, run_single_gap
 from pyrmts_engine.consolidate import CrossTierHoleFill, RawHoleFill
 
@@ -43,6 +43,23 @@ class LambdaApp:
     gc_registry: GcRegistry | None = None
     gc_raw_prefixes: tuple[str, ...] = ()
     gc_max_deletes: int | None = 5000
+    # Windowed discovery (`specs/done/tick-discovery-without-full-list.md`):
+    # a tick outside the fsck slot checks only the shards that became
+    # buildable in the last `discovery_window` (HEADs, no LIST); the slot
+    # (the first `fsck_slot` of every `fsck_every`) discovers in full (LIST,
+    # registry reconcile) and picks up older gaps. `fsck_slot` must be at
+    # least the schedule's interval, so a tick always lands in it; the
+    # window should span a few intervals, so retries of a not-yet-fillable
+    # shard don't wait for the slot. None: full discovery every tick.
+    discovery_window: timedelta | None = None
+    fsck_every: str = '1h'
+    fsck_slot: timedelta = timedelta(minutes=5)
+
+
+def in_fsck_slot(now: datetime, every: str, slot: timedelta) -> bool:
+    """Whether `now` falls in the first `slot` of an `every` period (`1h`:
+    the hour's first 5 minutes, like the GC's cadence; `1d`: the UTC day's)."""
+    return now - floor_to_span(now, parse_duration(every)) < slot
 
 
 def lambda_entry(
@@ -58,7 +75,8 @@ def lambda_entry(
     single-gap branch (fan-out rebuild driver; `register: false` marks a
     driver-planned scaffold — unregistered, so registry-gated reads and
     the registry-driven GC never see it). Otherwise: discovery fill over
-    [genesis, now) with the time budget, then — when `gc_enabled` and
+    [genesis, now) with the time budget (windowed outside the fsck slot,
+    when the app sets `discovery_window`), then — when `gc_enabled` and
     the app has a registry — a GC sweep on the hour's first firing (a
     full scan per 5-min tick buys nothing; hourly cadences always
     sweep)."""
@@ -91,6 +109,11 @@ def lambda_entry(
             'error': res.error,
         }
 
+    full = (
+        app.discovery_window is None
+        or stale_before is not None
+        or in_fsck_slot(now, app.fsck_every, app.fsck_slot)
+    )
     results = run_extension_fill(
         app.pyramid,
         genesis=app.genesis,
@@ -104,6 +127,7 @@ def lambda_entry(
         sort=app.sort,
         raw_fill=app.raw_fill,
         cross_tier_fill=app.cross_tier_fill,
+        window=None if full else app.discovery_window,
     )
     by_status: dict[str, int] = {}
     for r in results:

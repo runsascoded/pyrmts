@@ -90,3 +90,31 @@ def test_group_by_tier_rung():
         ('h', '4d', ['pyr/h/4d/2025-12-30.parquet', 'pyr/h/4d/2026-01-03.parquet']),
         ('d', '4d', ['pyr/d/4d/2025-12-30.parquet', 'pyr/d/4d/2026-01-03.parquet']),
     ]
+
+
+def test_probe_key_set_probes_each_slot_once():
+    """`ProbeKeySet` (`specs/done/tick-discovery-without-full-list.md`): a
+    slot it hasn't seen is probed once, present or absent; `discard` /
+    `-=` mark a slot absent without probing it back in; `add` marks it
+    present; `prefetch` probes only the unknown slots."""
+    from pyrmts_engine import ProbeKeySet
+
+    on_storage = {'a': 'a.1', 'b': 'b.1', 'd': 'd.1'}
+    asked: list[str] = []
+
+    def probe(slot):
+        asked.append(slot)
+        return on_storage.get(slot)
+
+    ks = ProbeKeySet(probe, known={'k': 'k.1'}, absent=['z'], hashed=True)
+    assert [s in ks for s in ('a', 'a', 'c', 'c', 'k', 'z')] == [True, True, False, False, True, False]
+    assert (asked, ks.key('a'), ks.probes) == (['a', 'c'], 'a.1', 2)
+
+    ks.discard('a')
+    ks -= ['k']
+    assert ['a' in ks, 'k' in ks, asked] == [False, False, ['a', 'c']]
+    ks.add('c', 'c.2')
+    assert ('c' in ks, ks.key('c')) == (True, 'c.2')
+
+    ks.prefetch(['a', 'b', 'c', 'd', 'b'], workers=4)
+    assert (sorted(asked), sorted(ks), len(ks)) == (['a', 'b', 'c', 'd'], ['b', 'c', 'd'], 3)

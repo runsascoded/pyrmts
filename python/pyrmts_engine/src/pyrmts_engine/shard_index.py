@@ -62,6 +62,13 @@ def _current(records: list[ShardRecord], pyramid: str | None = None) -> dict[Slo
     return out
 
 
+def _ending_from(records, period_end_from_ms: int | None) -> list[ShardRecord]:
+    """`current_records`' window: rows whose period ends at or after
+    `period_end_from_ms` (all of them for None). A windowed tick reads only
+    these (`discover_window_gaps`)."""
+    return [r for r in records if period_end_from_ms is None or r.period_end_ms >= period_end_from_ms]
+
+
 def _lookup(records: list[ShardRecord], tier: str, shard_dur: str, period_start_ms: int, pyramid: str | None) -> ShardRecord | None:
     current = _current(records, pyramid)
     if pyramid is not None:
@@ -131,8 +138,8 @@ class MemShardIndex:
     def record_shard(self, record: ShardRecord) -> None:
         self.records.append(record)
 
-    def current_records(self, pyramid: str | None = None) -> list[ShardRecord]:
-        return list(_current(self.records, pyramid).values())
+    def current_records(self, pyramid: str | None = None, period_end_from_ms: int | None = None) -> list[ShardRecord]:
+        return _ending_from(_current(self.records, pyramid).values(), period_end_from_ms)
 
     def existing_keys(self, pyramid: str | None = None) -> set[str]:
         return {r.key for r in self.current_records(pyramid)}
@@ -166,8 +173,8 @@ class JsonlShardIndex:
                 self._cache = [_record_from_row(json.loads(line)) for line in self.path.read_text().splitlines() if line]
         return self._cache
 
-    def current_records(self, pyramid: str | None = None) -> list[ShardRecord]:
-        return list(_current(self._records(), pyramid).values())
+    def current_records(self, pyramid: str | None = None, period_end_from_ms: int | None = None) -> list[ShardRecord]:
+        return _ending_from(_current(self._records(), pyramid).values(), period_end_from_ms)
 
     def existing_keys(self, pyramid: str | None = None) -> set[str]:
         return {r.key for r in self.current_records(pyramid)}
@@ -201,8 +208,8 @@ class StorageJsonlShardIndex:
     def _records(self) -> list[ShardRecord]:
         return [_record_from_row(json.loads(line)) for line in self._lines]
 
-    def current_records(self, pyramid: str | None = None) -> list[ShardRecord]:
-        return list(_current(self._records(), pyramid).values())
+    def current_records(self, pyramid: str | None = None, period_end_from_ms: int | None = None) -> list[ShardRecord]:
+        return _ending_from(_current(self._records(), pyramid).values(), period_end_from_ms)
 
     def existing_keys(self, pyramid: str | None = None) -> set[str]:
         return {r.key for r in self.current_records(pyramid)}
@@ -244,12 +251,18 @@ class D1ShardIndex:
         self.table = table
         self.pyramid = pyramid
 
-    def current_records(self, pyramid: str | None = None) -> list[ShardRecord]:
+    def current_records(self, pyramid: str | None = None, period_end_from_ms: int | None = None) -> list[ShardRecord]:
+        """`period_end_from_ms`: only rows ending at or after it (the
+        `(pyramid, period_end)` index serves the range)."""
         pyramid = pyramid or self.pyramid
         if pyramid is None:
             raise ValueError("D1ShardIndex.current_records() needs `pyramid` (row scope)")
         from pyrmts.d1 import d1_query
-        rows = d1_query(f'SELECT * FROM {self.table} WHERE pyramid = ?', [pyramid], database_id=self.database_id)
+        if period_end_from_ms is None:
+            sql, params = f'SELECT * FROM {self.table} WHERE pyramid = ?', [pyramid]
+        else:
+            sql, params = f'SELECT * FROM {self.table} WHERE pyramid = ? AND period_end >= ?', [pyramid, period_end_from_ms]
+        rows = d1_query(sql, params, database_id=self.database_id)
         return [_record_from_row(r, pyramid) for r in rows]
 
     def existing_keys(self, pyramid: str | None = None) -> set[str]:

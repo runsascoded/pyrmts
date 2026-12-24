@@ -227,3 +227,19 @@ def test_hashed_extension_fill_keeps_an_entry_it_did_not_rebuild():
 
     run_extension_fill(pyramid, genesis=FROM, pyramid_name='test', now=TO, shard_index=index, fill_limit=0)
     assert [(i.start, i.end) for i in load_invalidations(pyramid)[0]] == [JAN4]
+
+
+def test_windowed_extension_fill_with_journal_entries_discovers_in_full():
+    """A windowed tick (`specs/done/tick-discovery-without-full-list.md`)
+    with journal entries discovers in full: the Jan 4 shards are days older
+    than the 1-hour window, and are still rebuilt."""
+    from pyrmts_engine import run_extension_fill
+
+    clock = [T_INIT]
+    pyramid, _ = _clocked_build(clock)
+    invalidate(pyramid, JAN4, now=T_REQ)
+    clock[0] = T_REBUILD
+    results = run_extension_fill(
+        pyramid, genesis=FROM, now=TO, pyramid_name='test', fill_all=True, window=timedelta(hours=1))
+    assert sorted(r.gap.key for r in results if r.status == 'wrote') == JAN4_KEYS
+    assert load_invalidations(pyramid)[0] == []

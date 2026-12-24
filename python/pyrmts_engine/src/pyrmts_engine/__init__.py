@@ -16,11 +16,15 @@ from .consolidate import (
 )
 from .gc import adopt_unregistered, gc_orphans, list_orphans
 from .discovery import (
+    ProbeKeySet,
     diff_with_existing,
     discover_gaps,
+    discover_window_gaps,
     group_by_tier_rung,
+    head_probe,
     list_existing_keys,
     list_existing_with_mtime,
+    registry_probe,
     report_gaps,
     sort_by_dependency,
     split_stale,
@@ -92,9 +96,9 @@ __all__ = [
     'D1ShardIndex', 'JsonlShardIndex', 'MemShardIndex', 'NoopShardIndex',
     'ShardIndex', 'ShardRecord', 'StorageJsonlShardIndex',
     'Source', 'Tile', 'TiledSource', 'WideShardSource',
-    'diff_with_existing', 'discover_gaps', 'group_by_tier_rung',
+    'ProbeKeySet', 'diff_with_existing', 'discover_gaps', 'discover_window_gaps', 'group_by_tier_rung', 'head_probe',
     'list_existing_keys', 'list_existing_with_mtime', 'report_gaps',
-    'sort_by_dependency', 'split_stale',
+    'registry_probe', 'sort_by_dependency', 'split_stale',
     'Invalidation', 'invalidate', 'journal_key', 'load_invalidations',
     'prune_spent', 'stale_keys_for',
     'MaterializeResult', 'SourcePick', 'buildable_at', 'emit_d1_insert_sql',

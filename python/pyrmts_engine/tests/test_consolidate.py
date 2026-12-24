@@ -546,3 +546,93 @@ def test_adopt_registers_a_newer_orphan_for_a_slot_that_already_has_a_row():
     adopted = adopt_unregistered(pyramid, index, 'test', (FROM, TO))
     assert [a.key for a in adopted] == [newer.key]
     assert index.lookup(row.tier, row.shard_dur, row.period_start_ms).key == newer.key
+
+
+# ── windowed discovery (`specs/done/tick-discovery-without-full-list.md`)
+
+class CountingStorage:
+    """A `Storage` that counts its calls by method name."""
+
+    def __init__(self, inner) -> None:
+        from collections import Counter
+        self.inner = inner
+        self.calls = Counter()
+
+    def __getattr__(self, name: str):
+        attr = getattr(self.inner, name)
+        if not callable(attr):
+            return attr
+
+        def counted(*args, **kwargs):
+            self.calls[name] += 1
+            return attr(*args, **kwargs)
+
+        return counted
+
+
+def test_run_extension_fill_window_heads_only_what_became_buildable():
+    """At TO (Jan 8), a 2-day window holds `h@4d 2026-01-03` (buildable Jan 7)
+    but not `h@4d 2025-12-30` (Jan 3). The window's three candidates
+    (that `h@4d` and two present `q@1d` tiles) are HEADed, no LIST; the
+    `h@4d` is filled: HEAD of its key, HEADs of its four `h@1d` tiles, read.
+    Its bytes are the full discovery's."""
+    from datetime import timedelta
+    from pyrmts_engine import run_extension_fill
+
+    full = build_base_ladder()
+    assert [(r.gap.key, r.status) for r in run_extension_fill(full, genesis=FROM, now=TO, pyramid_name='test')] == [
+        ('pyr/h/4d/2025-12-30.parquet', 'wrote'),
+        (H4D_KEY, 'wrote'),
+    ]
+    base = build_base_ladder()
+    storage = CountingStorage(base.storage)
+    pyramid = replace(base, storage=storage)
+    results = run_extension_fill(pyramid, genesis=FROM, now=TO, pyramid_name='test', window=timedelta(days=2))
+    assert [(r.gap.key, r.status) for r in results] == [(H4D_KEY, 'wrote')]
+    assert dict(storage.calls) == {'get_with_etag': 1, 'head': 8, 'get': 4, 'put': 1}
+    assert base.storage.get(H4D_KEY) == full.storage.get(H4D_KEY)
+
+
+def test_run_extension_fill_window_with_stale_before_discovers_in_full():
+    from datetime import timedelta
+    from pyrmts_engine import run_extension_fill
+
+    kw = dict(genesis=FROM, now=TO, pyramid_name='test', stale_before=datetime(2100, 1, 1, tzinfo=timezone.utc))
+    full = run_extension_fill(build_base_ladder(), **kw)
+    base = build_base_ladder()
+    storage = CountingStorage(base.storage)
+    windowed = run_extension_fill(replace(base, storage=storage), window=timedelta(hours=1), **kw)
+    assert [(r.gap.key, r.status) for r in windowed] == [(r.gap.key, r.status) for r in full]
+    assert storage.calls['list_with_mtime'] == 1
+
+
+def test_run_extension_fill_window_hashed_reads_the_registry_window():
+    """Hashed: the window's existence comes from one registry read of the
+    rows ending at or after the earliest candidate's end (Jan 7), not from
+    the whole registry or a LIST; source tiles resolve through `lookup`."""
+    from datetime import timedelta
+    from pyrmts_engine import run_extension_fill
+    from pyrmts_engine.shard_index import MemShardIndex
+
+    ref, ref_index = _hashed_ladder()
+    ref_results = run_extension_fill(ref, genesis=FROM, now=TO, pyramid_name='test', shard_index=ref_index)
+
+    class Counting(MemShardIndex):
+        reads: list = []
+
+        def current_records(self, pyramid=None, period_end_from_ms=None):
+            self.reads.append(period_end_from_ms)
+            return super().current_records(pyramid, period_end_from_ms)
+
+    base, index = _hashed_ladder()
+    counted = Counting(records=list(index.records))
+    storage = CountingStorage(base.storage)
+    pyramid = replace(base, storage=storage)
+    results = run_extension_fill(
+        pyramid, genesis=FROM, now=TO, pyramid_name='test', shard_index=counted, window=timedelta(days=2))
+    slot = 'pyr/h/4d/2026-01-03.{hash:10}.parquet'
+    assert [(r.gap.key, r.status) for r in results] == [(slot, 'wrote')]
+    assert counted.reads == [int(datetime(2026, 1, 7, tzinfo=timezone.utc).timestamp() * 1000)]
+    assert storage.calls['list_with_mtime'] == 0
+    want = next(r for r in ref_results if r.gap.key == slot)
+    assert (results[0].key, base.storage.get(results[0].key)) == (want.key, ref.storage.get(want.key))

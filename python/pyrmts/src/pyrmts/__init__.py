@@ -11,6 +11,7 @@ from .axis import (
     format_period,
     nominal_delta_ms,
     parse_duration,
+    parse_period,
     shard_periods_covering,
 )
 from .canonicalize import CanonicalizeResult, canonicalize_shards, recanonicalize_table
@@ -85,7 +86,7 @@ __all__ = [
     'Axis', 'Dim', 'DimType', 'GeoSpec', 'IdentityRollup', 'Metric', 'MonoidName',
     'MultiScanPolicy', 'Pyramid', 'Storage', 'Tier',
     'ParsedTimeSpan', 'ShardPeriod',
-    'add_span', 'bins_in_range', 'ceil_to_span', 'floor_to_span', 'format_period',
+    'add_span', 'bins_in_range', 'ceil_to_span', 'floor_to_span', 'format_period', 'parse_period',
     'nominal_delta_ms', 'parse_duration', 'shard_periods_covering',
     'CanonicalizeResult', 'canonicalize_shards', 'recanonicalize_table',
     'CascadeResult', 'cascade_tiers',

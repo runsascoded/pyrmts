@@ -150,3 +150,16 @@ def format_period(t: datetime, span: ParsedTimeSpan) -> str:
     if unit == 'h':   return f"{yyyy}-{mm}-{dd}T{hh}"
     if unit == 'min': return f"{yyyy}-{mm}-{dd}T{hh}-{mi}"
     raise AssertionError(f"unreachable: {unit}")
+
+
+_PERIOD_RE = re.compile(r'^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:T(\d{2})(?:-(\d{2}))?)?)?)?$')
+
+
+def parse_period(label: str) -> datetime:
+    """The UTC instant a `{period}` label starts at: the inverse of
+    `format_period`, whose label is truncated to its span's unit."""
+    m = _PERIOD_RE.match(label)
+    if m is None:
+        raise ValueError(f"not a period label: {label!r}")
+    y, mo, d, h, mi = (int(g) if g else None for g in m.groups())
+    return datetime(y, mo or 1, d or 1, h or 0, mi or 0, tzinfo=timezone.utc)

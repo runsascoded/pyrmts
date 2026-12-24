@@ -1,11 +1,14 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from pyrmts import (
     add_span,
     bins_in_range,
     floor_to_span,
     format_period,
     parse_duration,
+    parse_period,
     shard_periods_covering,
 )
 from pyrmts.axis import ParsedTimeSpan
@@ -87,6 +90,19 @@ def test_format_period():
     assert format_period(t, parse_duration('1d'))   == '2026-05-10'
     assert format_period(t, parse_duration('1h'))   == '2026-05-10T12'
     assert format_period(t, parse_duration('1min')) == '2026-05-10T12-34'
+
+
+def test_parse_period_inverts_format_period():
+    t = datetime(2026, 5, 10, 12, 34, tzinfo=UTC)
+    assert [parse_period(format_period(t, parse_duration(d))) for d in ('1y', '1mo', '1d', '1h', '1min')] == [
+        datetime(2026, 1, 1, tzinfo=UTC),
+        datetime(2026, 5, 1, tzinfo=UTC),
+        datetime(2026, 5, 10, tzinfo=UTC),
+        datetime(2026, 5, 10, 12, tzinfo=UTC),
+        datetime(2026, 5, 10, 12, 34, tzinfo=UTC),
+    ]
+    with pytest.raises(ValueError, match="not a period label: '2026-5'"):
+        parse_period('2026-5')
 
 
 def test_calendar_floor_parity():

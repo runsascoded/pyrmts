@@ -14,10 +14,23 @@ reconciliation is a separate concern (`consolidate.run_extension_fill`'s
 from __future__ import annotations
 
 import sys
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from functools import partial
 
-from pyrmts import ExpectedShard, Pyramid, format_period, list_expected_shards, parse_duration, slot_key, slot_of_any, template_has_hash
+from pyrmts import (
+    ExpectedShard,
+    Pyramid,
+    format_period,
+    list_expected_shards,
+    parse_duration,
+    parse_period,
+    slot_key,
+    slot_of_any,
+    template_has_hash,
+)
+from pyrmts.keys import slot_values
 
 from .invalidation import Invalidation, slot_write_times, stale_keys_for
 from .plan import _approx_ms
@@ -81,6 +94,113 @@ class KeySet:
         for s in set(slots):
             self._map.pop(s, None)
         return self
+
+
+#: `probe(slot)`: the storage key holding `slot`'s current bytes, or None
+#: when nothing holds it.
+Probe = Callable[[str], 'str | None']
+
+
+class ProbeKeySet(KeySet):
+    """A `KeySet` that doesn't need a listing: membership of a slot it hasn't
+    seen is asked of `probe` once, and the answer (present or absent) is kept.
+    Discovery seeds it with what it already knows. `discard` and `-=` mark a
+    slot absent, so a stale slot isn't probed back in; `add` (a fill's write)
+    marks it present. Iteration and `len` cover the slots known present so
+    far, not the whole pyramid. `specs/tick-discovery-without-full-list.md`."""
+
+    def __init__(
+        self,
+        probe: Probe,
+        known: dict[str, str] | None = None,
+        absent: Iterable[str] = (),
+        *,
+        hashed: bool = False,
+    ) -> None:
+        super().__init__(dict(known or {}), hashed=hashed)
+        self._probe = probe
+        self._absent = set(absent)
+        self.probes = 0
+
+    def _resolve(self, slot: str) -> bool:
+        if slot in self._map:
+            return True
+        if slot in self._absent:
+            return False
+        self.probes += 1
+        key = self._probe(slot)
+        if key is None:
+            self._absent.add(slot)
+            return False
+        self._map[slot] = key
+        return True
+
+    def __contains__(self, slot: object) -> bool:
+        return isinstance(slot, str) and self._resolve(slot)
+
+    def key(self, slot: str) -> str:
+        if not self._resolve(slot):
+            raise KeyError(slot)
+        return self._map[slot]
+
+    def add(self, slot: str, key: str | None = None) -> None:
+        super().add(slot, key)
+        self._absent.discard(slot)
+
+    def discard(self, slot: str) -> None:
+        self._map.pop(slot, None)
+        self._absent.add(slot)
+
+    def __sub__(self, slots) -> 'ProbeKeySet':
+        drop = set(slots)
+        out = ProbeKeySet(self._probe, absent=self._absent | drop, hashed=self.hashed)
+        out._map = {s: k for s, k in self._map.items() if s not in drop}
+        out.probes = self.probes
+        return out
+
+    def __isub__(self, slots):
+        for s in set(slots):
+            self.discard(s)
+        return self
+
+    def prefetch(self, slots: Iterable[str], workers: int = 8) -> None:
+        """Probe every slot not yet known, `workers` at a time (one round
+        trip of latency for a batch of HEADs, not one per slot)."""
+        todo = [s for s in dict.fromkeys(slots) if s not in self._map and s not in self._absent]
+        if not todo:
+            return
+        if workers <= 1 or len(todo) == 1:
+            keys = [self._probe(s) for s in todo]
+        else:
+            with ThreadPoolExecutor(max_workers=min(workers, len(todo))) as ex:
+                keys = list(ex.map(self._probe, todo))
+        self.probes += len(todo)
+        for s, k in zip(todo, keys):
+            if k is None:
+                self._absent.add(s)
+            else:
+                self._map[s] = k
+
+
+def head_probe(pyramid: Pyramid) -> Probe:
+    """A hashless template's probe: the slot key is the storage key, present
+    iff `head` finds it."""
+    storage = pyramid.storage
+    return lambda slot: slot if storage.head(slot) is not None else None
+
+
+def registry_probe(pyramid: Pyramid, index, pyramid_name: str) -> Probe:
+    """A hashed template's probe: the slot's registry row (`index.lookup`)
+    names its current key; no row, no shard."""
+    template = pyramid.keyTemplate
+
+    def probe(slot: str) -> str | None:
+        v = slot_values(template, slot)
+        start_ms = int(parse_period(v['period']).timestamp() * 1000)
+        rec = index.lookup(v['tier'], v['shard'], start_ms, pyramid=pyramid_name)
+        return None if rec is None else rec.key
+
+    return probe
 
 
 def slot_for_record(pyramid: Pyramid, record, filter: dict | None = None) -> str | None:
@@ -230,12 +350,11 @@ def discover_gaps(
         f"over [{time_range[0].date()}, {time_range[1].date()})...")
     expected = list_expected_shards(pyramid, time_range, filter=filter)
     err(f"  expected: {len(expected)} shards declared by the ladder")
-    existing_mtimes = list_existing_with_mtime(pyramid)
     hashed = template_has_hash(pyramid.keyTemplate)
     if hashed:
-        # Content-hashed keys: the registry says what is built; the LIST only
-        # supplies mtimes for staleness (orphans it holds are `gc` / `adopt`'s
-        # business, not a fill's).
+        # Content-hashed keys: the registry says what is built, and when (no
+        # LIST: orphans it would hold are `gc` / `adopt`'s business, not a
+        # fill's, and the rows' `written_at` are the staleness clock).
         if registry_records is None:
             raise ValueError(
                 "discover_gaps: a keyTemplate with {hash} needs `registry_records` — the registry, "
@@ -247,6 +366,8 @@ def discover_gaps(
         # existing object, whose mtime never advances.
         written = slot_write_times(pyramid, registry_records, filter)
         existing_mtimes = {slot: written.get(slot) for slot in current}
+    else:
+        existing_mtimes = list_existing_with_mtime(pyramid)
     existing_set, stale = split_stale(existing_mtimes, stale_before)
     existing = current - stale if hashed else KeySet(existing_set)
     err(f"  existing: {len(existing_mtimes)} keys on storage"
@@ -260,6 +381,59 @@ def discover_gaps(
                 f"entries → rebuild in place")
     missing = diff_with_existing(expected, existing)
     err(f"  missing:  {len(missing)} shards to fill")
+    expected_by_tier: dict[str, list[ExpectedShard]] = {}
+    for e in expected:
+        expected_by_tier.setdefault(e.tier, []).append(e)
+    return sort_by_dependency(pyramid, missing), existing, expected_by_tier
+
+
+def discover_window_gaps(
+    pyramid: Pyramid,
+    *,
+    genesis: datetime,
+    now: datetime,
+    window: timedelta,
+    probe: Probe,
+    keep: Callable[[ExpectedShard], bool] | None = None,
+    registry_window: Callable[[int], Iterable] | None = None,
+    workers: int = 8,
+) -> tuple[list[ExpectedShard], ProbeKeySet, dict[str, list[ExpectedShard]]]:
+    """`discover_gaps` for a cron tick, without a LIST: only shards that
+    became buildable in `(now - window, now]` are candidates (what can have
+    changed since the last tick), and only their existence is checked.
+    Older gaps are the full discovery's (`discover_gaps`, the fsck slot).
+    Same return shape; the key set is a `ProbeKeySet`, so a fill's source
+    lookups (a coarse shard's finer tiles, however old) probe lazily.
+
+    `keep`: candidates worth checking (e.g. `run_extension_fill`'s
+    `fill_all` rung filter). Hashless templates HEAD the candidates
+    (`probe`, `workers` at a time). Hashed templates read the registry
+    rows ending at or after the earliest candidate's end instead
+    (`registry_window(period_end_from_ms)`, one query on the
+    `(pyramid, period_end)` index); a candidate without a row is missing."""
+    from .materialize import buildable_at   # materialize imports this module
+
+    expected = list_expected_shards(pyramid, (genesis, now))
+    lo = now - window
+    candidates = [
+        e for e in expected
+        if e.period_end > genesis
+        and (keep is None or keep(e))
+        and lo < buildable_at(pyramid, e.tier, e.period_end) <= now
+    ]
+    hashed = template_has_hash(pyramid.keyTemplate)
+    existing = ProbeKeySet(probe, hashed=hashed)
+    if hashed and candidates:
+        if registry_window is None:
+            raise ValueError("discover_window_gaps: a keyTemplate with {hash} needs `registry_window`")
+        from_ms = int(min(e.period_end for e in candidates).timestamp() * 1000)
+        rows = registry_key_set(pyramid, registry_window(from_ms))
+        existing = ProbeKeySet(probe, rows._map, [e.key for e in candidates if e.key not in rows], hashed=True)
+    else:
+        existing.prefetch([e.key for e in candidates], workers)
+    missing = diff_with_existing(candidates, existing)
+    err(f"discovery: {len(candidates)} of {len(expected)} expected shards buildable in the last "
+        f"{window}, {len(missing)} missing")
     expected_by_tier: dict[str, list[ExpectedShard]] = {}
     for e in expected:
         expected_by_tier.setdefault(e.tier, []).append(e)

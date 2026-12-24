@@ -35,7 +35,7 @@ import hashlib
 import io
 import sys
 import time as _time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import Callable
 
@@ -58,7 +58,16 @@ from pyrmts import (
 )
 from pyrmts.types import Tier
 
-from .discovery import KeySet, discover_gaps, list_existing_with_mtime, registry_key_set, split_stale
+from .discovery import (
+    KeySet,
+    discover_gaps,
+    discover_window_gaps,
+    head_probe,
+    list_existing_with_mtime,
+    registry_key_set,
+    registry_probe,
+    split_stale,
+)
 from .invalidation import load_invalidations, overlaps, prune_spent, slot_write_times
 from .longform import empty_long, long_to_wide, rebin_long, wide_to_long
 from .materialize import MaterializeResult, buildable_at, shard_key, source_tier_for
@@ -418,6 +427,8 @@ def run_extension_fill(
     sort: list[str] | None = None,
     raw_fill: RawHoleFill | None = None,
     cross_tier_fill: CrossTierHoleFill | None = None,
+    window: timedelta | None = None,
+    probe_workers: int = 8,
 ) -> list[MaterializeResult]:
     """Discover + fill missing shards over [genesis, `now`) — the cron
     tick / catch-up driver. `pyramid`'s ladder should already be the
@@ -436,28 +447,49 @@ def run_extension_fill(
     journal (`specs/shard-invalidation.md`); built shards overlapping an
     entry newer than their build join the gap list and are rebuilt in
     place (fine→coarse, so coarse rebuilds read repaired fine tiles);
-    spent entries are pruned after the fill."""
+    spent entries are pruned after the fill.
+
+    `window`: discover only shards that became buildable in `(now -
+    window, now]`, by probing their keys (`discover_window_gaps`), not by
+    listing the pyramid. A tick's cost is then what can have changed, but
+    older gaps wait for a full discovery (`window=None`: the fsck slot,
+    `pyrmts_ops.lambda_entry`), which also does `reconcile`. A tick with
+    `stale_before` or invalidation-journal entries discovers in full: both
+    rebuild shards of any age. `probe_workers`: concurrent HEADs."""
     now = now or datetime.now(timezone.utc)
     invs = []
     if honor_invalidations:
         invs, _ = load_invalidations(pyramid)
         if invs:
             err(f"invalidations: {len(invs)} journal entries")
+    if window is not None and (stale_before is not None or invs):
+        err("discovery: full (stale_before / invalidations rebuild shards of any age)")
+        window = None
     hashed = template_has_hash(pyramid.keyTemplate)
-    registry_records = None
-    if hashed:
-        if shard_index is None or not hasattr(shard_index, 'current_records'):
-            raise ValueError("run_extension_fill: a {hash} keyTemplate needs a `shard_index` that can list its rows")
-        if reconcile and not dry_run:
-            from .gc import adopt_unregistered
-            adopt_unregistered(pyramid, shard_index, pyramid_name, (genesis, now))
-        registry_records = shard_index.current_records(pyramid_name)
-    gaps, existing, expected_by_tier = discover_gaps(
-        pyramid, (genesis, now), stale_before=stale_before,
-        invalidations=invs or None, registry_records=registry_records)
-    if reconcile and shard_index is not None and not dry_run and not hashed:
-        reconcile_registrations(expected_by_tier, existing, shard_index, pyramid_name)
+    if hashed and (shard_index is None or not hasattr(shard_index, 'current_records')):
+        raise ValueError("run_extension_fill: a {hash} keyTemplate needs a `shard_index` that can list its rows")
     smallest = {t.name: t.shards[0] for t in pyramid.tiers}
+    if window is not None:
+        gaps, existing, expected_by_tier = discover_window_gaps(
+            pyramid, genesis=genesis, now=now, window=window,
+            probe=registry_probe(pyramid, shard_index, pyramid_name) if hashed else head_probe(pyramid),
+            keep=lambda e: fill_all or e.shard_dur != smallest[e.tier],
+            registry_window=(lambda from_ms: shard_index.current_records(pyramid_name, period_end_from_ms=from_ms))
+            if hashed else None,
+            workers=probe_workers,
+        )
+    else:
+        registry_records = None
+        if hashed:
+            if reconcile and not dry_run:
+                from .gc import adopt_unregistered
+                adopt_unregistered(pyramid, shard_index, pyramid_name, (genesis, now))
+            registry_records = shard_index.current_records(pyramid_name)
+        gaps, existing, expected_by_tier = discover_gaps(
+            pyramid, (genesis, now), stale_before=stale_before,
+            invalidations=invs or None, registry_records=registry_records)
+        if reconcile and shard_index is not None and not dry_run and not hashed:
+            reconcile_registrations(expected_by_tier, existing, shard_index, pyramid_name)
     ext_gaps = []
     n_not_ready = 0
     for g in gaps:

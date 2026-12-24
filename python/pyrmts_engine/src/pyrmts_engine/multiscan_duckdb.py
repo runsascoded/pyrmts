@@ -1,5 +1,5 @@
 """DuckDB backend for fleet-scale multi-scan consolidation — the scale path for
-`specs/multi-scan-consolidation.md`.
+`specs/done/multi-scan-consolidation.md`.
 
 `pyrmts.consolidate_scans` (Python) is the portable reference + correctness
 oracle: a one-pass in-memory fold, dependency-light, fine to mid scale. At fleet

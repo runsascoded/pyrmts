@@ -71,7 +71,7 @@ class IdentityRollup:
 
 @dataclass(frozen=True)
 class MultiScanPolicy:
-    """Declarative multi-scan consolidation policy (`specs/multi-scan-consolidation.md`,
+    """Declarative multi-scan consolidation policy (`specs/done/multi-scan-consolidation.md`,
     Phase 2c). The *parameters* of automatic sealing — which `(tier, shard)` tile
     to fold the scan axis of, the routing `dataset` scope, the grouping `scheme`,
     the interval `encoder`, and whether to `drop` individuals after digest-verify.

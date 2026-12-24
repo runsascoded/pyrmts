@@ -1,5 +1,5 @@
 """Storage driver for multi-scan consolidation — Phase 2 of
-`specs/multi-scan-consolidation.md`.
+`specs/done/multi-scan-consolidation.md`.
 
 Reads a range of per-scan shards from storage, stream-consolidates them into
 multi-scan (interval / SCD-2) shards, and extracts any member scan back —

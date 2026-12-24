@@ -1,5 +1,5 @@
 """Bake-off harness: index-free diff *walk* vs. *materialized* pairwise diff,
-on real path-index scans (`specs/multi-scan-consolidation.md`, "diff-treemap
+on real path-index scans (`specs/done/multi-scan-consolidation.md`, "diff-treemap
 engine").
 
 The question: can a diff-treemap view between any two scans be served by a

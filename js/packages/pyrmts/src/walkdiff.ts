@@ -1,6 +1,6 @@
 // Index-free diff walk — the TS twin of `pyrmts_engine.bench_diff` and the
 // deployable engine for a diff treemap between ANY two scans. See
-// ../../../../specs/multi-scan-consolidation.md ("Bake-off").
+// ../../../../specs/done/multi-scan-consolidation.md ("Bake-off").
 //
 // Two snapshots, each a `(depth, path)`-sorted path-index parquet (dir rows
 // carry rolled-up size/count), read over `Storage`. Expanding a directory =

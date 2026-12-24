@@ -1,4 +1,4 @@
-"""Multi-scan consolidation (`specs/multi-scan-consolidation.md`).
+"""Multi-scan consolidation (`specs/done/multi-scan-consolidation.md`).
 
 Both encoders fold the scan axis into one tile and round-trip losslessly.
 Assertions parse the output back into sorted tuples and compare by exact

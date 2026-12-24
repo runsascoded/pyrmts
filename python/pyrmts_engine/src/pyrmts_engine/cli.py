@@ -258,7 +258,7 @@ def _synth_scans(keys: int, scans: int, churn: float, births: float, seed: int):
 @option('-s', '--seed', type=int, default=0, help="RNG seed (default 0)")
 def multiscan_bench(births: float, churn: str, keys: int, scans: int, seed: int) -> None:
     """Benchmark the two multi-scan encoders on synthetic churn
-    (`specs/multi-scan-consolidation.md`): for each churn fraction, report the
+    (`specs/done/multi-scan-consolidation.md`): for each churn fraction, report the
     O(#scans) per-scan baseline vs. densify (a) vs. interval (b), in bytes and
     rows. Decides the (a)-vs-(b) crossover; the real operating point comes from
     running `consolidate_tables` on a project's actual scans."""
@@ -301,7 +301,7 @@ def multiscan_bench(births: float, churn: str, keys: int, scans: int, seed: int)
 @cli.group()
 def multiscan() -> None:
     """Multi-scan consolidation storage driver — Phase 2 of
-    `specs/multi-scan-consolidation.md`. Fold a contiguous range of per-scan
+    `specs/done/multi-scan-consolidation.md`. Fold a contiguous range of per-scan
     shards into interval (SCD-2) multi-scan shards and extract any scan back,
     digest-verified. Reference driver over the config's storage; each member
     scan is a subdir `<root>/<label>/` in the config's keyTemplate layout."""
@@ -623,7 +623,7 @@ def bench_diff(
 
 @cli.group()
 def diffindex() -> None:
-    """Flat-changeset diff-index (`specs/multi-scan-consolidation.md`, Phase 3):
+    """Flat-changeset diff-index (`specs/done/multi-scan-consolidation.md`, Phase 3):
     the changeset between ANY two scans from disjoint aligned dyadic nodes.
     `update` is the idempotent per-scan ingest stage (one adjacency changeset at
     L0 + ~1 aligned node amortized per new scan); `diff` composes only the

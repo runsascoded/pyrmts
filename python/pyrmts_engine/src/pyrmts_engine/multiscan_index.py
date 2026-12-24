@@ -1,5 +1,5 @@
 """Scan-location manifest for multi-scan consolidation — Phase 2c of
-`specs/multi-scan-consolidation.md`.
+`specs/done/multi-scan-consolidation.md`.
 
 Decoding a multi-scan shard is self-describing (its `pyrmts.multiscan`
 KV-metadata), but *routing* — "scan `S`'s tile lives where: an individual shard,

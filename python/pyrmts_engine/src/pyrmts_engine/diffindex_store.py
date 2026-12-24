@@ -1,5 +1,5 @@
 """Persistent flat-changeset diff-index over a pyrmts `Storage`
-(`specs/multi-scan-consolidation.md`, Phase 3): the changeset between *any*
+(`specs/done/multi-scan-consolidation.md`, Phase 3): the changeset between *any*
 two scans, composed from disjoint aligned dyadic nodes.
 
 Layout under `prefix`:

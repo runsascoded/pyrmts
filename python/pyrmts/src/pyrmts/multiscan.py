@@ -1,5 +1,5 @@
 """Multi-scan consolidation: fold a re-observation (scan) axis into a shard
-(`specs/multi-scan-consolidation.md`).
+(`specs/done/multi-scan-consolidation.md`).
 
 A repeated-scan dataset re-observes the whole keyspace on a cadence and stores
 one full pyramid per scan — consecutive scans are near-identical, so the naive
@@ -146,7 +146,7 @@ def consolidate_scans(
     tile) (the open-run frontier plus the current scan), *not* the eager
     :func:`consolidate_tables`' O(#keys × #scans) — which materializes every
     scan's key-dict at once and OOMs at fleet scale (81 scans × ~6 M keys; see
-    `specs/multi-scan-consolidation.md`, real-scan operating point). The result
+    `specs/done/multi-scan-consolidation.md`, real-scan operating point). The result
     is byte-identical to `consolidate_tables(..., encoder='interval')` on the
     same scans. `densify` is not streamable (it needs the full grid up front,
     and loses the benchmark), so only `'interval'` is supported here."""

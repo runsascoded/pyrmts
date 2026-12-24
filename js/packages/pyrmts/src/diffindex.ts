@@ -1,6 +1,6 @@
 // Flat-changeset diff-index — the TS reader for `pyrmts.diffindex` /
 // `DiffIndexStore`: the changeset between ANY two scans, composed from disjoint
-// aligned dyadic nodes. See ../../../../specs/multi-scan-consolidation.md
+// aligned dyadic nodes. See ../../../../specs/done/multi-scan-consolidation.md
 // (Phase 3).
 //
 // A changeset is `{key → (before, after)}` over the keys that differ across a

@@ -1,7 +1,7 @@
 // Multi-scan read primitives — the TS twin of `pyrmts.multiscan`'s read path
 // (Python `diff_scans` / `series_for` / `extract_table`), for serving the
 // observation-axis plots (diff / dTM and "size over time") off a consolidated
-// multi-scan shard. See ../../../../specs/multi-scan-consolidation.md.
+// multi-scan shard. See ../../../../specs/done/multi-scan-consolidation.md.
 //
 // A multi-scan shard folds a re-observation (scan) axis into one tile. The
 // `interval` encoder stores one row per maximal run of consecutive scans in

@@ -58,9 +58,10 @@ export type RowGroupIndexPhase = 'lookup' | 'read' | 'fill' | 'drop'
  * else as `[[start, len], …]`. */
 export type CompactChunks = number[] | [number, number][]
 
-/** A stat bound the index keeps: numbers (int64 as Number, like the reader's
- * own stat decoding) and strings. Other stat types aren't indexed, so their
- * row groups always pass. */
+/** A stat bound the index keeps: numbers (int64 as Number, and timestamps and
+ * dates, which hyparquet decodes to `Date`, as epoch ms, like the reader's own
+ * stat decoding) and strings. Other stat types aren't indexed, so their row
+ * groups always pass. */
 export type StatValue = number | string
 
 export interface IndexedRowGroup {
@@ -101,6 +102,7 @@ function statValue(v: unknown): StatValue | null {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null
   if (typeof v === 'bigint') return Number(v)
   if (typeof v === 'string') return v
+  if (v instanceof Date) return Number.isFinite(v.getTime()) ? v.getTime() : null
   return null
 }
 

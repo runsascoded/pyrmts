@@ -24,7 +24,7 @@ const MIN = 60_000
 
 // 10,000 rows in 4 row groups of 2500: `ts` ascending by the minute, a
 // station id and device id tight per row group, and `value = i * scale`.
-function shard(scale = 1): Uint8Array {
+function shard(scale = 1, tsType: 'INT64' | 'TIMESTAMP' = 'INT64'): Uint8Array {
   const ts: bigint[] = []
   const station: string[] = []
   const device: number[] = []
@@ -37,7 +37,7 @@ function shard(scale = 1): Uint8Array {
   }
   return new Uint8Array(parquetWriteBuffer({
     columnData: [
-      { name: 'ts', type: 'INT64', data: ts },
+      { name: 'ts', type: tsType, data: ts },
       { name: 'station_id', type: 'STRING', data: station },
       { name: 'device_id', type: 'INT32', data: device },
       { name: 'value', type: 'INT32', data: value },
@@ -133,6 +133,13 @@ describe('indexEntry', () => {
       return [ranges[0]![0], ...ranges.map(([, len]) => len)]
     }))
     expect(indexEntry(metadata!, ['ts'])!.rowGroups.map(g => Object.keys(g.stats))).toEqual(Array(4).fill(['ts']))
+  })
+
+  test('keeps TIMESTAMP stats (decoded to Date) as ms', () => {
+    const entry = indexEntry(footer(shard(1, 'TIMESTAMP')), ['ts'])!
+    expect(entry.rowGroups.map(g => g.stats)).toEqual([0, 1, 2, 3].map(rg => ({
+      ts: [BASE + rg * RG_MS, BASE + (rg * 2500 + 2499) * MIN],
+    })))
   })
 
   test('declines a nested schema', () => {

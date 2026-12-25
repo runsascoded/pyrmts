@@ -62,7 +62,7 @@ const MIN = 60_000
 const RG_MS = 2500 * MIN
 
 // 10,000 rows in 4 row groups of 2500 (as in pyrmts' row-group-index.test.ts).
-function shard(scale = 1): Uint8Array {
+function shard(scale = 1, tsType: 'INT64' | 'TIMESTAMP' = 'INT64'): Uint8Array {
   const ts: bigint[] = []
   const station: string[] = []
   const device: number[] = []
@@ -75,7 +75,7 @@ function shard(scale = 1): Uint8Array {
   }
   return new Uint8Array(parquetWriteBuffer({
     columnData: [
-      { name: 'ts', type: 'INT64', data: ts },
+      { name: 'ts', type: tsType, data: ts },
       { name: 'station_id', type: 'STRING', data: station },
       { name: 'device_id', type: 'INT32', data: device },
       { name: 'value', type: 'INT32', data: value },
@@ -132,10 +132,10 @@ beforeEach(() => {
 })
 afterEach(() => db.close())
 
-async function setup() {
+async function setup(bytes = shard()) {
   const data = new Map<string, Uint8Array>()
   const inner = memStorage(data)
-  await inner.put(KEY, shard())
+  await inner.put(KEY, bytes)
   const { d1, selects, batches } = sqliteD1(db)
   const errors: [string, string, string[]][] = []
   const index = new D1RowGroupIndex(d1, {
@@ -240,6 +240,20 @@ describe('D1RowGroupIndex', () => {
     expect(rows).toEqual(footerRows)
     expect(calls.head).toBe(0)
     if (rgs.length === 0) expect(calls.ranges).toEqual([])
+    expect(errors).toEqual([])
+  })
+
+  // A TIMESTAMP-typed bin column: hyparquet decodes its stats to `Date`; the
+  // index keeps them as ms, so SQL prunes it as it does an INT64 one.
+  test.each(QUERIES.filter(([, q]) => q.binCol !== undefined))('TIMESTAMP ts, %s: SQL selects row groups %j', async (_name, query, rgs) => {
+    const { inner, storage, calls, index, errors } = await setup(shard(1, 'TIMESTAMP'))
+    const footerRows = await fetchShardData(inner, KEY, query)
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })   // fill
+    const hit = (await index.lookup([KEY], query)).get(KEY)!
+    expect(hit.metadata.row_groups.map(g => Number(g.columns[2]!.meta_data!.statistics!.min_value) / 2500)).toEqual(rgs)
+    const rows = await fetchShardData(storage, KEY, { ...query, rowGroupIndex: index })
+    expect(rows).toEqual(footerRows)
+    expect(calls.head).toBe(0)
     expect(errors).toEqual([])
   })
 

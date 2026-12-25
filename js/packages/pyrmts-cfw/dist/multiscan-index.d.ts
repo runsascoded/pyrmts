@@ -1,7 +1,7 @@
 import type { MultiScanIndexEntry } from 'pyrmts';
 import type { D1Like } from './d1.js';
 /** The `CREATE TABLE` a consumer runs to provision the manifest (byte-for-byte
- * the `pyrmts_engine.multiscan_index.multiscan_d1_ddl` shape). */
+ * the `pyrmts.multiscan_index.multiscan_d1_ddl` shape). */
 export declare function multiScanDdl(table?: string): string;
 interface D1MultiScanRow {
     dataset: string;

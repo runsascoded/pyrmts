@@ -4,7 +4,7 @@
 // machinery). Returns `MultiScanIndexEntry[]`, which `seriesAcrossGroups` (from
 // `pyrmts`) stitches a key's over-time line across.
 //
-// Row shape (mirrors `pyrmts_engine.multiscan_index.multiscan_d1_row`): `scans`
+// Row shape (mirrors `pyrmts.multiscan_index.multiscan_d1_row`): `scans`
 // and `digests` are JSON text (D1 has no array/object type); PK `(dataset,
 // key)` — `key` is the archive path, unique per sealed capped-K group.
 const DEFAULT_TABLE = 'pyramid_multiscans';
@@ -12,7 +12,7 @@ function quoteIdent(name) {
     return `"${name.replace(/"/g, '""')}"`;
 }
 /** The `CREATE TABLE` a consumer runs to provision the manifest (byte-for-byte
- * the `pyrmts_engine.multiscan_index.multiscan_d1_ddl` shape). */
+ * the `pyrmts.multiscan_index.multiscan_d1_ddl` shape). */
 export function multiScanDdl(table = DEFAULT_TABLE) {
     return (`CREATE TABLE IF NOT EXISTS ${quoteIdent(table)} (\n` +
         '  dataset TEXT NOT NULL,\n' +

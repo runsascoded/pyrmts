@@ -5,7 +5,7 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { parquetWriteBuffer } from 'hyparquet-writer'
-import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, type FetchOptions, type FetchSegment, type Storage, type Tier } from 'pyrmts'
+import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, type FetchOptions, type FetchSegment, type IndexedFile, type Storage, type Tier } from 'pyrmts'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import { D1ShardIndex } from './shard-index.js'
@@ -90,6 +90,9 @@ const KEY = 'a/1h/p1d/2026-01-01.parquet'
 type Query = Pick<FetchOptions, 'binCol' | 'range' | 'filters'>
 const range = (from: number, to: number) => ({ binCol: 'ts', range: { from: new Date(from), to: new Date(to) } })
 
+// Every 4th row of row groups 1 and 3.
+const MANY = [2500, 7500].flatMap(start => Array.from({ length: 625 }, (_, i) => start + 4 * i))
+
 // [name, query, row groups SQL selects]
 const QUERIES: [string, Query, number[]][] = [
   ['everything', {}, [0, 1, 2, 3]],
@@ -101,6 +104,14 @@ const QUERIES: [string, Query, number[]][] = [
   ['numeric values', { filters: [{ col: 'device_id', values: [2600, 9999] }] }, [1, 3]],
   ['numeric values against string stats', { filters: [{ col: 'station_id', values: [7] }] }, [0, 1, 2, 3]],
   ['a numeric range', { filters: [{ col: 'device_id', range: { min: 4000, max: 5100 } }] }, [1, 2]],
+  ['unsorted, repeated values', { filters: [{ col: 'device_id', values: [9999, 2600, 9999] }] }, [1, 3]],
+  ['values at row groups\' bounds', { filters: [{ col: 'device_id', values: [2499, 7500] }] }, [0, 3]],
+  ['a value with a quote', { filters: [{ col: 'station_id', values: ["s'", 's02500'] }] }, [1]],
+  ['a value with a NUL', { filters: [{ col: 'station_id', values: ['s\0', 's02500'] }] }, [1]],
+  ['a non-finite value', { filters: [{ col: 'device_id', values: [NaN, 5000] }] }, [2]],
+  ['values of mixed types', { filters: [{ col: 'station_id', values: ['s00007', 7] as unknown as string[] }] }, [0, 1, 2, 3]],
+  ['1,250 string values', { filters: [{ col: 'station_id', values: MANY.map(i => `s${i.toString().padStart(5, '0')}`) }] }, [1, 3]],
+  ['1,250 numeric values', { filters: [{ col: 'device_id', values: MANY }] }, [1, 3]],
   ['values matching nothing', { filters: [{ col: 'station_id', values: ['zzz'] }] }, []],
   ['empty values', { filters: [{ col: 'station_id', values: [] }] }, []],
   ['a column the shard lacks', { filters: [{ col: 'nope', values: ['x'] }] }, [0, 1, 2, 3]],
@@ -128,6 +139,11 @@ function counting(inner: Storage): { storage: Storage; calls: Calls } {
 let db: DatabaseSync
 beforeEach(() => {
   db = new SqliteDatabase(':memory:')
+  // D1's limits: a statement's SQL is at most 100 KB, its expression tree at
+  // most 100 deep. (`limits` is newer than this @types/node.)
+  const { limits } = db as unknown as { limits: Record<'sqlLength' | 'exprDepth', number> }
+  limits.sqlLength = 100_000
+  limits.exprDepth = 100
   for (const sql of D1RowGroupIndex.schemaSql()) db.exec(sql)
 })
 afterEach(() => db.close())
@@ -145,6 +161,10 @@ async function setup(bytes = shard()) {
   const { storage, calls } = counting(inner)
   return { data, inner, storage, calls, d1, selects, batches, index, errors }
 }
+
+// The row groups of a hit (device_id's min is 2,500 × rg).
+const rgsOf = (hit: IndexedFile): number[] =>
+  hit.metadata.row_groups.map(g => Number(g.columns[2]!.meta_data!.statistics!.min_value) / 2500)
 
 const count = (table: string): number =>
   (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n
@@ -234,8 +254,7 @@ describe('D1RowGroupIndex', () => {
     const { inner, storage, calls, index, errors } = await setup()
     const footerRows = await fetchShardData(inner, KEY, query)
     await fetchShardData(inner, KEY, { rowGroupIndex: index })   // fill
-    const hit = (await index.lookup([KEY], query)).get(KEY)!
-    expect(hit.metadata.row_groups.map(g => Number(g.columns[2]!.meta_data!.statistics!.min_value) / 2500)).toEqual(rgs)
+    expect(rgsOf((await index.lookup([KEY], query)).get(KEY)!)).toEqual(rgs)
     const rows = await fetchShardData(storage, KEY, { ...query, rowGroupIndex: index })
     expect(rows).toEqual(footerRows)
     expect(calls.head).toBe(0)
@@ -249,8 +268,7 @@ describe('D1RowGroupIndex', () => {
     const { inner, storage, calls, index, errors } = await setup(shard(1, 'TIMESTAMP'))
     const footerRows = await fetchShardData(inner, KEY, query)
     await fetchShardData(inner, KEY, { rowGroupIndex: index })   // fill
-    const hit = (await index.lookup([KEY], query)).get(KEY)!
-    expect(hit.metadata.row_groups.map(g => Number(g.columns[2]!.meta_data!.statistics!.min_value) / 2500)).toEqual(rgs)
+    expect(rgsOf((await index.lookup([KEY], query)).get(KEY)!)).toEqual(rgs)
     const rows = await fetchShardData(storage, KEY, { ...query, rowGroupIndex: index })
     expect(rows).toEqual(footerRows)
     expect(calls.head).toBe(0)
@@ -310,22 +328,64 @@ describe('D1RowGroupIndex', () => {
     expect(lookups.map(s => JSON.parse(s.binds[1] as string))).toEqual([keys, keys])
   })
 
-  test('the lookup seeks both primary keys', async () => {
+  // D1 bills rows read, and counts each row a subquery scans: a subquery run
+  // per row group (e.g. over a values filter's `json_each`) multiplies the
+  // shard's row groups by its rows. The keys' `json_each` runs once.
+  test('the lookup seeks both primary keys, with no subquery per row group', async () => {
     const { inner, index } = await setup()
     await fetchShardData(inner, KEY, { rowGroupIndex: index })
     const { sql, binds } = index.lookupStatement([KEY, 'other.parquet'], {
       ...range(BASE, BASE + RG_MS),
-      filters: [{ col: 'station_id', values: ['s00001'] }],
+      filters: [{ col: 'station_id', values: MANY.map(String) }, { col: 'device_id', range: { min: 0, max: 1 } }],
     })
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...binds as Bind[]) as { detail: string }[]).map(r => r.detail)
     expect(plan).toEqual([
       'SEARCH f USING PRIMARY KEY (scope=? AND key=?)',
-      'LIST SUBQUERY 2',
+      'LIST SUBQUERY 1',
       'SCAN json_each VIRTUAL TABLE INDEX 1:',
       'SEARCH r USING PRIMARY KEY (scope=? AND key=?) LEFT-JOIN',
-      'CORRELATED SCALAR SUBQUERY 1',
-      'SCAN v VIRTUAL TABLE INDEX 1:',
     ])
+  })
+
+  // U+FFFF is before U+10000 in UTF-8 (SQLite's BINARY) order, after it in
+  // UTF-16 (JS's). The values' search must order them as SQLite does.
+  test('text values are searched in UTF-8 order', async () => {
+    const { d1 } = await setup()
+    const index = new D1RowGroupIndex(d1)
+    const [a, b] = ['\uffff', '\u{10000}']
+    db.exec(`INSERT INTO pyramid_rg_files VALUES ('', 'k', 'e', 1, 'fp', 2, 0)`)
+    const insert = db.prepare(`INSERT INTO pyramid_row_groups VALUES ('', 'k', ?, 0, 1, ?, '[]')`)
+    insert.run(0, JSON.stringify({ c: [a, a] }))
+    insert.run(1, JSON.stringify({ c: [b, b] }))
+    const select = (values: string[]): number[] => {
+      const { sql, binds } = index.lookupStatement(['k'], { filters: [{ col: 'c', values }] })
+      return (db.prepare(sql).all(...binds as Bind[]) as { rg: number }[]).map(r => r.rg)
+    }
+    expect([select([a]), select([b]), select([a, b]), select([b, a])]).toEqual([[0], [1], [0, 1], [0, 1]])
+  })
+
+  // Past `lookupSqlBytes`, the largest values filter's neighbors are merged
+  // into ranges, halving them until the statement fits (a superset; still one
+  // statement, so still one read of the shard's row groups); a filter that
+  // can't fit as one range is left out.
+  test('values too long for one statement are merged into ranges', async () => {
+    const { inner, storage, calls, d1 } = await setup()
+    const query = { filters: [{ col: 'station_id', values: ['s07601', 's00007', 's07600', 's00008'] }] }
+    const footerRows = await fetchShardData(inner, KEY, query)
+    await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1) })   // fill
+    const at = (lookupSqlBytes?: number) => new D1RowGroupIndex(d1, { lookupSqlBytes })
+    const limits: (number | undefined)[] = [undefined]
+    const bytes = [at().lookupStatement([KEY], query).sql.length]
+    for (let i = 0; i < 3; i++) {
+      limits.push(bytes.at(-1)! - 1)
+      bytes.push(at(limits.at(-1)).lookupStatement([KEY], query).sql.length)
+    }
+    expect(bytes.map((n, i) => i === 0 || n < bytes[i - 1]!)).toEqual([true, true, true, true])
+    // 4 values, then [s00007, s00008] and [s07600, s07601], then one range, then none.
+    const selected = await Promise.all(limits.map(async n => rgsOf((await at(n).lookup([KEY], query)).get(KEY)!)))
+    expect(selected).toEqual([[0, 3], [0, 3], [0, 1, 2, 3], [0, 1, 2, 3]])
+    expect(await fetchShardData(storage, KEY, { ...query, rowGroupIndex: at(limits[1]) })).toEqual(footerRows)
+    expect(calls.head).toBe(0)
   })
 
   test('pruneOrphans drops keys no shard row references, then unreferenced schemas', async () => {

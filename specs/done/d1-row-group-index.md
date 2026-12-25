@@ -25,7 +25,7 @@ disky's cache serves disky's own path store, not pyrmts shards, so it is not an 
 
 ## Design
 
-One row per row group in D1, queried per segment with the request's predicates, rebuilt into a small synthetic `FileMetaData` holding only the candidate row groups, and read with `If-Match` on the etag recorded at fill time. This is ctbk's model, with pyrmts' etag validation instead of `written_at`, bound JSON arrays instead of one bind per token, and a fill that is one transaction instead of a sentinel row written last.
+One row per row group in D1, queried per segment with the request's predicates, rebuilt into a small synthetic `FileMetaData` holding only the candidate row groups, and read with `If-Match` on the etag recorded at fill time. This is ctbk's model, with pyrmts' etag validation instead of `written_at`, a values filter searched in one statement instead of one bind per token, and a fill that is one transaction instead of a sentinel row written last.
 
 ### Tables (`D1RowGroupIndex.schemaSql()`)
 
@@ -67,12 +67,31 @@ WITHOUT ROWID clusters a shard's row groups on `(scope, key, rg)`, so a lookup r
 
 `parquetBackend.fetchSegment` (and `fetchShardData` for one key) with a `rowGroupIndex`:
 
-1. One `lookup(keys, query)` per segment, skipping keys the in-memory `metadataCache` holds: one statement, `pyramid_rg_files` for the keys `LEFT JOIN pyramid_row_groups` on `(scope, key)` plus the predicates over `stats`. Keys and each values-filter's values are bound as one JSON array each (`json_each(?N)`), and binds are numbered so each is bound once; terms that would pass D1's 100-bind cap are left out. The plan seeks both primary keys (`SEARCH f USING PRIMARY KEY (scope=? AND key=?)`, `SEARCH r USING PRIMARY KEY (scope=? AND key=?) LEFT-JOIN`; asserted in `row-group-index.sqlite.test.ts`).
+1. One `lookup(keys, query)` per segment, skipping keys the in-memory `metadataCache` holds: one statement, `pyramid_rg_files` for the keys `LEFT JOIN pyramid_row_groups` on `(scope, key)` plus the predicates over `stats` (see Predicates below). The keys are bound as one JSON array (`json_each(?2)`, run once), and each stats column's JSON paths are bound, numbered so each is bound once; terms that would pass D1's 100-bind cap are left out. The plan seeks both primary keys, with no subquery per row group (`SEARCH f USING PRIMARY KEY (scope=? AND key=?)`, `SEARCH r USING PRIMARY KEY (scope=? AND key=?) LEFT-JOIN`; asserted in `row-group-index.sqlite.test.ts`).
 2. A key with no files row is a **miss**. A files row exists only beside all of its row groups (see Fill), so no completeness check is needed.
 3. A **hit** becomes a synthetic `FileMetaData`: the schema (by fingerprint; a module-level memo, with one extra query per isolate for fingerprints it hasn't seen) and the candidate row groups with their stats. `fetchShardData`'s existing pruning then applies the request's predicates to it as on the footer path, and data ranges are read with `If-Match: <etag>`. A hit with no candidate row groups returns no rows and touches no storage.
 4. **Any error on the index path** (a failed lookup, an `EtagConflict` from a rewritten object, a decode error) is passed to the index's `onError` and falls back to the footer path for that key, which then refills it. A footer path that finds the object gone drops its entry.
 
 Invariant: SQL selects a superset of what the JS predicates select (each SQL term passes a row group whose stats are missing or of another type than the value; text compares bytewise, the order parquet writers compute string stats in), so results equal the footer path's; the SQL only bounds how many row-group rows D1 returns.
+
+### Predicates, and what D1 bills
+
+D1 bills rows read, and counts every row a statement scans, a subquery's or a `json_each`'s included. A lookup reads the keys' row groups once each, so its rows read are those row groups (plus a few for the files rows and the keys' `json_each`), whatever the predicates.
+
+- **Bin range and range filters** compare each row group's `[min, max]` (`r.stats->>?N`) with the bounds, inlined as literals. A finite number's literal is `String(v)`, which is `JSON.stringify(v)`, the text the stats JSON holds for a stat of `v`, so SQLite parses both to the same double. Bound doubles aren't safe: D1's SQLite parses some literals an ulp off (about 1 in 20 random doubles, mostly extreme magnitudes; `node:sqlite`'s 3.55 parses all of them exactly). In workerd's D1, a row group with stats `[v, v]` for 3,000 random-bit doubles failed a range filter `[v, v]` with the bounds bound 471 times, and 0 times with them inlined.
+- **A values filter** passes a row group iff some value lies in its `[min, max]`. The first version tested that with a correlated `EXISTS (SELECT 1 FROM json_each(?values) …)`, which runs per row group, so D1 billed row groups × values. ctbk measured it on prod D1 on an 8,073-row-group shard: 16,148 rows read for 1 value, 136,889 for 16 and 1,765,543 for 226. `rg_manifest`, which ORs ranges over real columns, 45 values a statement, read 8,076, 8,076 and 48,446. Now the values are sorted and deduped as SQLite compares them (numbers numerically, text bytewise, i.e. UTF-8 order, which isn't JS's UTF-16 order) and inlined as literals in a binary search: nested `iif`s find the first value ≥ the row group's min in log2(n) comparisons, and the row group passes iff its max is ≥ that value. Text with a NUL is inlined as `CAST(X'…' AS TEXT)`; values of mixed types pass every row group, as in the JS pruning. A flat OR chain wouldn't do: D1 caps expression depth at 100, so a chain of 226 values fails, and it costs n comparisons a row group. The search costs log2(n) comparisons, and its depth grows the same way.
+- **Statement length.** D1 caps a statement at 100 KB. Past `lookupSqlBytes` (default 90 KB), the largest values filter's neighboring values are merged pairwise into ranges, and the search finds the first range ending at or after the min. This repeats until the statement fits. It selects a superset in one statement, and a filter that won't fit even as one range is left out. 1,242 14-character tokens (ctbk's largest cover) make a 65 KB statement, unmerged.
+
+Measured in workerd's D1, through miniflare, which counts rows read as D1 does (it reproduced ctbk's 136,889 at 137,109). The shard was synthetic: 8,073 row groups, values spread across them.
+
+| values | first version: rows read | now: rows read | now: SQL time | `rg_manifest`'s shape: rows read |
+|---|---|---|---|---|
+| 1 | 16,149 | 8,077 | 12 ms | 8,074 |
+| 16 | 137,109 | 8,077 | 15 ms | 8,074 |
+| 226 | 1,806,926 (3.3 s) | 8,077 | 22 ms | 48,444 (6 statements) |
+| 1,242 | 9,309,592 (11.2 s) | 8,077 | 26 ms | 226,072 (28 statements) |
+
+Each version selected the same row groups. Tests run `node:sqlite` with D1's limits (`sqlLength` 100,000, `exprDepth` 100).
 
 ### Fill
 
@@ -107,7 +126,7 @@ indexEntry(metadata, statsCols?) / syntheticMetadata(indexSchema, rowGroups) / f
 compactChunks(ranges) / chunkRanges(chunks)                // [start, len][] ⇄ CompactChunks
 
 // pyrmts-cfw
-new D1RowGroupIndex(db, { scope?, statsCols?, shouldFill?, onError?, now?, fillChunkBytes?, *Table? })
+new D1RowGroupIndex(db, { scope?, statsCols?, shouldFill?, onError?, now?, fillChunkBytes?, lookupSqlBytes?, *Table? })
   .lookup / .fill / .drop / .pruneOrphans / .lookupStatement
 D1RowGroupIndex.schemaSql() / .schemaObjects()
 // ServeOptions gains `waitUntil?`, passed to fetchSegment.
@@ -126,17 +145,19 @@ D1RowGroupIndex.schemaSql() / .schemaObjects()
 - A footer-parse concurrency guard in pyrmts (ctbk's `fetch_guard.ts`).
 - `verifySchema` for the index's tables (as `D1ShardIndex` has), and a Python twin of `schemaSql()`.
 - Measured numbers from a consumer's prod (the tests count requests, not latency).
+- Seeking instead of reading a key's every row group: indexed min/max columns for value-sorted shards (ctbk's rides are sorted by cell, so the row groups holding a value are a contiguous run two `LIMIT 1` seeks could bound). Rows read would fall from the key's row groups to roughly the ones selected; not for shards sorted by time first (ctbk's avail).
 
 ## Acceptance
 
-All met, in `js/packages/pyrmts/src/row-group-index.test.ts` (23 tests) and `js/packages/pyrmts-cfw/src/row-group-index.sqlite.test.ts` (28), plus a `serveQuery` `waitUntil` test:
+All met, in `js/packages/pyrmts/src/row-group-index.test.ts` (23 tests) and `js/packages/pyrmts-cfw/src/row-group-index.sqlite.test.ts` (38), plus a `serveQuery` `waitUntil` test:
 
-1. Rows served through the index equal the footer path's, over bin ranges, values filters (string, numeric, mismatched types, empty, absent column) and range filters, on a 4-row-group shard; the D1 tests also assert which row groups SQL selects for each query.
+1. Rows served through the index equal the footer path's, over bin ranges, values filters (string, numeric, mismatched types, mixed types, empty, absent column, unsorted and repeated, at row-group bounds, with a quote, with a NUL, NaN, 1,250 strings, 1,250 numbers) and range filters, on a 4-row-group shard; the D1 tests also assert which row groups SQL selects for each query.
 2. A hit makes no `head` and no footer read: only data ranges, each with `If-Match`; a hit with no candidates makes no storage request.
 3. Rewriting a shard: the next read conflicts, falls back, serves the new rows and refills with the new etag.
 4. Row groups without a files row are a miss; a fill is one batch, and a small `fillChunkBytes` splits its INSERT without changing the rows.
-5. The lookup seeks both primary keys (`EXPLAIN QUERY PLAN`); `pruneOrphans` removes exactly the unregistered keys, then unreferenced schemas.
+5. The lookup seeks both primary keys, with no subquery per row group (`EXPLAIN QUERY PLAN`); `pruneOrphans` removes exactly the unregistered keys, then unreferenced schemas.
 6. Chunks are stored as `[start, …lens]` equal to the footer's ranges; a dictionary-encoded column reads from its dictionary page through the index; a column whose codec varies between row groups isn't indexed.
 7. A TIMESTAMP-typed bin column prunes through SQL as an INT64 one does.
+8. Every query runs within D1's statement length and expression depth limits. Text values are searched in UTF-8 order: a JS-order sort fails the test. Past `lookupSqlBytes`, values merge into ranges, still one statement: the 4 values select row groups [0, 3], 2 ranges still select [0, 3], and 1 range or none selects all 4. Rows still equal the footer path's.
 
 [ctbk-rgm]: https://github.com/hudcostreets/ctbk.dev/blob/main/specs/rg-manifest.md

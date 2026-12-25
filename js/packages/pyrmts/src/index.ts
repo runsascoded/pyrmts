@@ -71,10 +71,19 @@ export type { PivotTallToHistogramOptions } from './pivot.js'
 
 export { fetchShardData, fillFromStorage, parquetBackend } from './fetch.js'
 export type { CachedMetadata, FetchOptions, FetchTrace, MetadataCache } from './fetch.js'
-export { fingerprint, indexEntry, memRowGroupIndex, schemaJson, syntheticMetadata } from './row-group-index.js'
+export {
+  chunkRanges,
+  compactChunks,
+  fingerprint,
+  indexEntry,
+  memRowGroupIndex,
+  schemaJson,
+  syntheticMetadata,
+} from './row-group-index.js'
 export type {
-  CompactChunk,
+  CompactChunks,
   IndexEntry,
+  IndexSchema,
   IndexedFile,
   IndexedRowGroup,
   MemRowGroupIndexOptions,

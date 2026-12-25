@@ -6,6 +6,10 @@
 //   pyramid_rg_schemas(fp, schema)                                         PK fp
 //   pyramid_row_groups(scope, key, rg, row_start, num_rows, stats, chunks) PK (scope, key, rg)
 //
+// `schema` is a shard's schema and per-column codecs (`IndexSchema`), shared
+// by every shard with the same; `chunks` is a row group's column-chunk byte
+// ranges (`CompactChunks`), `stats` its `{col: [min, max]}`.
+//
 // A fill is one `db.batch` (a transaction), so a files row exists only beside
 // all of its row groups; a reader needs no completeness check. A lookup is one
 // statement for all of a segment's keys: the files rows, LEFT JOINed to the
@@ -18,6 +22,7 @@ import {
   fingerprint,
   indexEntry,
   syntheticMetadata,
+  type IndexSchema,
   type IndexedFile,
   type IndexedRowGroup,
   type RowGroupIndex,
@@ -27,7 +32,6 @@ import {
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import type { SchemaObject } from './shard-index.js'
 
-type ParquetSchema = Parameters<typeof syntheticMetadata>[0]
 type FileMetaData = IndexedFile['metadata']
 
 export interface D1RowGroupIndexOptions {
@@ -61,7 +65,7 @@ function quoteIdent(name: string): string {
 
 // Schemas by fingerprint. A fingerprint is a hash of the schema JSON, so one
 // memo serves every index (and every scope) in the isolate.
-const SCHEMAS = new Map<string, ParquetSchema>()
+const SCHEMAS = new Map<string, IndexSchema>()
 
 interface LookupRow {
   key: string
@@ -205,7 +209,7 @@ export class D1RowGroupIndex implements RowGroupIndex {
       .prepare(`SELECT fp, schema FROM ${this.schemas} WHERE fp IN (SELECT value FROM json_each(?1))`)
       .bind(JSON.stringify(missing))
       .all<{ fp: string; schema: string }>()
-    for (const { fp, schema } of results) SCHEMAS.set(fp, JSON.parse(schema) as ParquetSchema)
+    for (const { fp, schema } of results) SCHEMAS.set(fp, JSON.parse(schema) as IndexSchema)
   }
 
   async fill(key: string, file: IndexedFile): Promise<void> {

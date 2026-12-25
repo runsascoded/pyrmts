@@ -2,11 +2,19 @@
 // `parquetBackend`: rows served from the index equal the footer path's, a hit
 // skips the `head` and the footer, and every failure falls back.
 
-import type { FileMetaData } from 'hyparquet'
+import { parquetMetadata, type FileMetaData } from 'hyparquet'
 import { parquetWriteBuffer } from 'hyparquet-writer'
 import { describe, expect, test } from 'vitest'
 import { fetchShardData, fillFromStorage, parquetBackend, type FetchOptions, type FetchTrace } from './fetch.js'
-import { indexEntry, memRowGroupIndex, type RowGroupIndex, type RowGroupIndexPhase } from './row-group-index.js'
+import {
+  chunkRanges,
+  compactChunks,
+  indexEntry,
+  memRowGroupIndex,
+  type IndexSchema,
+  type RowGroupIndex,
+  type RowGroupIndexPhase,
+} from './row-group-index.js'
 import { memStorage } from './storage.js'
 import { EtagConflict, type ColumnFilter, type FetchSegment, type Storage, type Tier } from './types.js'
 
@@ -60,6 +68,10 @@ function counting(inner: Storage): { storage: Storage; calls: Calls } {
   return { storage, calls }
 }
 
+function footer(bytes = shard()): FileMetaData {
+  return parquetMetadata(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer)
+}
+
 async function setup(bytes = shard()) {
   const data = new Map<string, Uint8Array>()
   const inner = memStorage(data)
@@ -110,7 +122,16 @@ describe('indexEntry', () => {
         value: [rg * 2500, rg * 2500 + 2499],
       },
     })))
-    expect(entry.rowGroups.map(g => g.chunks.map(c => c[0]))).toEqual(Array(4).fill(['SNAPPY', 'SNAPPY', 'SNAPPY', 'SNAPPY']))
+    // Codecs once per schema; each row group's chunks as `[start, len0, …, len3]`
+    // (the writer lays them out back to back).
+    expect((JSON.parse(entry.schemaJson) as IndexSchema).codecs).toEqual(['SNAPPY', 'SNAPPY', 'SNAPPY', 'SNAPPY'])
+    expect(entry.rowGroups.map(g => g.chunks)).toEqual(metadata!.row_groups.map(group => {
+      const ranges = group.columns.map(c => [
+        Number(c.meta_data!.dictionary_page_offset || c.meta_data!.data_page_offset),
+        Number(c.meta_data!.total_compressed_size),
+      ])
+      return [ranges[0]![0], ...ranges.map(([, len]) => len)]
+    }))
     expect(indexEntry(metadata!, ['ts'])!.rowGroups.map(g => Object.keys(g.stats))).toEqual(Array(4).fill(['ts']))
   })
 
@@ -123,6 +144,24 @@ describe('indexEntry', () => {
       metadata_length: 0,
     } as FileMetaData
     expect(indexEntry(metadata)).toBe(null)
+  })
+
+  test('declines a column whose codec varies between row groups', () => {
+    const metadata = footer()
+    const rg1 = metadata.row_groups[1]!
+    const columns = rg1.columns.map((c, i) => i === 2 ? { ...c, meta_data: { ...c.meta_data!, codec: 'ZSTD' as const } } : c)
+    const mixed = { ...metadata, row_groups: metadata.row_groups.map(g => g === rg1 ? { ...g, columns } : g) }
+    expect(indexEntry(metadata) === null).toBe(false)
+    expect(indexEntry(mixed)).toBe(null)
+  })
+
+  test('chunk ranges: back to back as `[start, …lens]`, else as pairs', () => {
+    expect(compactChunks([[4, 10], [14, 5], [19, 7]])).toEqual([4, 10, 5, 7])
+    expect(chunkRanges([4, 10, 5, 7])).toEqual([[4, 10], [14, 5], [19, 7]])
+    expect(compactChunks([[4, 10], [20, 5], [25, 7]])).toEqual([[4, 10], [20, 5], [25, 7]])
+    expect(chunkRanges([[4, 10], [20, 5], [25, 7]])).toEqual([[4, 10], [20, 5], [25, 7]])
+    expect(compactChunks([])).toEqual([])
+    expect(chunkRanges([])).toEqual([])
   })
 })
 
@@ -158,8 +197,31 @@ describe('fetchShardData with a rowGroupIndex', () => {
     expect(ranges.map(r => r.ifMatch)).toEqual(ranges.map(() => etag))
     // Only row group 2's chunks: every range starts at or past row group 1's last chunk.
     const rg2 = index.entries.get(KEY)!.entry.rowGroups[2]!
-    const rg2Start = Math.min(...rg2.chunks.map(([, data, , dict]) => dict ?? data))
+    const rg2Start = Math.min(...chunkRanges(rg2.chunks).map(([start]) => start))
     expect(ranges.every(r => r.start >= rg2Start)).toBe(true)
+  })
+
+  test('a dictionary-encoded column is read from its dictionary page', async () => {
+    const n = 10_000
+    const bytes = new Uint8Array(parquetWriteBuffer({
+      columnData: [
+        { name: 'ts', type: 'INT64', data: Array.from({ length: n }, (_, i) => BigInt(BASE + i * MIN)) },
+        { name: 'kind', type: 'STRING', data: Array.from({ length: n }, (_, i) => ['a', 'b', 'c'][i % 3]!) },
+      ],
+      rowGroupSize: 2500,
+      statistics: true,
+    }))
+    const kinds = footer(bytes).row_groups.map(g => g.columns[1]!.meta_data!)
+    expect(kinds.map(md => [md.encodings, md.dictionary_page_offset! < md.data_page_offset])).toEqual(Array(4).fill([['RLE_DICTIONARY'], true]))
+    const { storage, calls, index, errors } = await setup(bytes)
+    const footerRows = await fetchShardData(storage, KEY, {})
+    await fetchShardData(storage, KEY, { rowGroupIndex: index })   // fill
+    const heads = calls.head
+    const indexRows = await fetchShardData(storage, KEY, { rowGroupIndex: index })
+    expect(calls.head).toBe(heads)
+    expect(indexRows).toEqual(footerRows)
+    expect(indexRows.slice(0, 4).map(r => r['kind'])).toEqual(['a', 'b', 'c', 'a'])
+    expect(errors).toEqual([])
   })
 
   test('a rewritten shard conflicts, falls back to the footer path, and refills', async () => {

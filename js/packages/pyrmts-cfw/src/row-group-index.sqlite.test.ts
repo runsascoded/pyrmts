@@ -5,7 +5,7 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { parquetWriteBuffer } from 'hyparquet-writer'
-import { fetchShardData, memStorage, parquetBackend, type FetchOptions, type FetchSegment, type Storage, type Tier } from 'pyrmts'
+import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, type FetchOptions, type FetchSegment, type Storage, type Tier } from 'pyrmts'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import { D1ShardIndex } from './shard-index.js'
@@ -208,7 +208,14 @@ describe('D1RowGroupIndex', () => {
         }),
       })),
     )
-    expect(count('pyramid_rg_schemas')).toBe(1)
+    // Chunks and the schema row are stored as the core encodes them.
+    const mem = memRowGroupIndex()
+    await fetchShardData(inner, KEY, { rowGroupIndex: mem })
+    const { entry } = mem.entries.get(KEY)!
+    expect(db.prepare('SELECT rg, chunks FROM pyramid_row_groups ORDER BY rg').all()).toEqual(
+      entry.rowGroups.map(g => ({ rg: g.rg, chunks: JSON.stringify(g.chunks) })),
+    )
+    expect(db.prepare('SELECT schema FROM pyramid_rg_schemas').all()).toEqual([{ schema: entry.schemaJson }])
   })
 
   test('a small fillChunkBytes splits the row-group INSERT, same rows', async () => {

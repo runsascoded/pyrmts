@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS pyramid_rg_files (
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pyramid_rg_schemas (
   fp     TEXT NOT NULL PRIMARY KEY,  -- first 16 hex of the SHA-256 of `schema`
-  schema TEXT NOT NULL               -- JSON of the footer's SchemaElement[]
+  schema TEXT NOT NULL               -- JSON {schema: SchemaElement[], codecs: [codec per leaf]}
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS pyramid_row_groups (
   scope     TEXT    NOT NULL,
@@ -51,14 +51,15 @@ CREATE TABLE IF NOT EXISTS pyramid_row_groups (
   row_start INTEGER NOT NULL,
   num_rows  INTEGER NOT NULL,
   stats     TEXT    NOT NULL,  -- {"col": [min, max], …} for the indexed columns
-  chunks    TEXT    NOT NULL,  -- [[codec, data_page_offset, total_compressed_size, dictionary_page_offset|null], …] in leaf order
+  chunks    TEXT    NOT NULL,  -- [start, len0, len1, …] (or [[start, len], …]) in leaf order
   PRIMARY KEY (scope, key, rg)
 ) WITHOUT ROWID;
 ```
 
 WITHOUT ROWID clusters a shard's row groups on `(scope, key, rg)`, so a lookup reads them as one contiguous range.
 
-- `chunks` holds only what hyparquet's reader uses (`getColumnRange`, `codec`); column names and types come from the schema row. A row group is ~25 bytes a column plus its stats.
+- `chunks` holds each column chunk's byte range: it starts at the dictionary page if there is one, else at the first data page, and spans `total_compressed_size`. That's all hyparquet's reader takes from a chunk's offsets (`getColumnRange`); it tells dictionary pages from data pages by their headers, so the synthetic footer sets `data_page_offset` to the start and omits `dictionary_page_offset`. Writers lay a row group's chunks out back to back, so a row group stores its first chunk's start and then each chunk's length; non-contiguous chunks fall back to `[start, len]` pairs. Names, types and codecs come from the schema row; a shard whose codec for a column varies between row groups isn't indexed. A row group is ~5 bytes a column plus its stats.
+- ctbk measured the first encoding (`[codec, data_page_offset, total_compressed_size, dictionary_page_offset]` per chunk) on its largest shard: 8,073 row groups, 11 columns, 477 B a row group, ~20% of it the codec spelled out. That prompted moving codecs to the schema row and offsets to lengths, before any consumer filled.
 - `stats` covers every flat column with a numeric or string min/max by default; `statsCols` restricts it (ctbk would index `dt` and `cell`). A column without indexed stats never prunes on the index path (its row groups are all candidates), where the footer path could prune it.
 - Only flat schemas are indexed (pyrmts shards are flat); a nested or misaligned footer is not filled and keeps the footer path.
 
@@ -102,7 +103,8 @@ interface IndexedFile { etag: string; size: number; metadata: FileMetaData }
 // defaults (`rowGroupIndex`, `metadataCache`, …) under each call's options.
 memRowGroupIndex({ statsCols?, shouldFill?, onError? })  // reference impl (tests, non-Worker callers)
 fillFromStorage(index, storage, key)                     // false (and drops) when the object is gone
-indexEntry(metadata, statsCols?) / syntheticMetadata(schema, rowGroups) / fingerprint(text)
+indexEntry(metadata, statsCols?) / syntheticMetadata(indexSchema, rowGroups) / fingerprint(text)
+compactChunks(ranges) / chunkRanges(chunks)                // [start, len][] ⇄ CompactChunks
 
 // pyrmts-cfw
 new D1RowGroupIndex(db, { scope?, statsCols?, shouldFill?, onError?, now?, fillChunkBytes?, *Table? })
@@ -127,12 +129,13 @@ D1RowGroupIndex.schemaSql() / .schemaObjects()
 
 ## Acceptance
 
-All met, in `js/packages/pyrmts/src/row-group-index.test.ts` (19 tests) and `js/packages/pyrmts-cfw/src/row-group-index.sqlite.test.ts` (23), plus a `serveQuery` `waitUntil` test:
+All met, in `js/packages/pyrmts/src/row-group-index.test.ts` (22 tests) and `js/packages/pyrmts-cfw/src/row-group-index.sqlite.test.ts` (23), plus a `serveQuery` `waitUntil` test:
 
 1. Rows served through the index equal the footer path's, over bin ranges, values filters (string, numeric, mismatched types, empty, absent column) and range filters, on a 4-row-group shard; the D1 tests also assert which row groups SQL selects for each query.
 2. A hit makes no `head` and no footer read: only data ranges, each with `If-Match`; a hit with no candidates makes no storage request.
 3. Rewriting a shard: the next read conflicts, falls back, serves the new rows and refills with the new etag.
 4. Row groups without a files row are a miss; a fill is one batch, and a small `fillChunkBytes` splits its INSERT without changing the rows.
 5. The lookup seeks both primary keys (`EXPLAIN QUERY PLAN`); `pruneOrphans` removes exactly the unregistered keys, then unreferenced schemas.
+6. Chunks are stored as `[start, …lens]` equal to the footer's ranges; a dictionary-encoded column reads from its dictionary page through the index; a column whose codec varies between row groups isn't indexed.
 
 [ctbk-rgm]: https://github.com/hudcostreets/ctbk.dev/blob/main/specs/rg-manifest.md

@@ -10,11 +10,12 @@
 // back to the footer path, which refills it.
 //
 // Only flat schemas are indexed (pyrmts shards are flat). Each row group keeps
-// one compact chunk tuple per leaf column — what hyparquet's reader uses
-// (`getColumnRange`, `codec`) — with names and types taken from the schema,
-// stored once per fingerprint.
+// its column chunks' byte ranges, which with the leaves' names, types and
+// codecs (stored once per fingerprint) is all hyparquet's reader uses: it
+// reads a chunk from its first page (`getColumnRange`) and tells dictionary
+// pages from data pages by their headers.
 
-import type { FileMetaData, SchemaElement } from 'hyparquet'
+import type { CompressionCodec, FileMetaData, SchemaElement } from 'hyparquet'
 import type { ColumnFilter } from './types.js'
 
 /** The predicates a read prunes row groups by (`FetchOptionsBase`'s). */
@@ -50,8 +51,12 @@ export interface RowGroupIndex {
 
 export type RowGroupIndexPhase = 'lookup' | 'read' | 'fill' | 'drop'
 
-/** `[codec, data_page_offset, total_compressed_size, dictionary_page_offset | null]`. */
-export type CompactChunk = [string, number, number, number | null]
+/** A row group's column chunks as byte ranges, in leaf order. A chunk starts
+ * at its dictionary page when it has one, else at its first data page, and
+ * spans `total_compressed_size`. Stored as `[start, len0, len1, …]` when each
+ * chunk starts where the previous one ends (how writers lay out a row group),
+ * else as `[[start, len], …]`. */
+export type CompactChunks = number[] | [number, number][]
 
 /** A stat bound the index keeps: numbers (int64 as Number, like the reader's
  * own stat decoding) and strings. Other stat types aren't indexed, so their
@@ -63,12 +68,19 @@ export interface IndexedRowGroup {
   rowStart: number
   numRows: number
   stats: Record<string, [StatValue, StatValue]>
-  chunks: CompactChunk[]
+  chunks: CompactChunks
+}
+
+/** What a shard's row groups share, stored once per fingerprint: the footer's
+ * schema and each leaf column's codec. */
+export interface IndexSchema {
+  schema: SchemaElement[]
+  codecs: CompressionCodec[]
 }
 
 /** A footer reduced to what the index stores. */
 export interface IndexEntry {
-  /** JSON of the footer's `SchemaElement[]` (bigints as numbers). */
+  /** `schemaJson` of the shard's `IndexSchema`. */
   schemaJson: string
   rowGroups: IndexedRowGroup[]
 }
@@ -94,73 +106,100 @@ function statValue(v: unknown): StatValue | null {
 
 const toNumber = (v: bigint | number): number => typeof v === 'bigint' ? Number(v) : v
 
-export const schemaJson = (schema: SchemaElement[]): string =>
-  JSON.stringify(schema, (_k, v: unknown) => typeof v === 'bigint' ? Number(v) : v)
+/** JSON of an `IndexSchema` (bigints as numbers): the text stored and
+ * fingerprinted once per distinct schema. */
+export const schemaJson = (s: IndexSchema): string =>
+  JSON.stringify(s, (_k, v: unknown) => typeof v === 'bigint' ? Number(v) : v)
 
-/** Reduce a footer to its index entry: every row group's row span, compact
- * chunks and stats (for `statsCols`, default every column). Null when the
- * footer can't be indexed: a nested schema, or a row group whose columns
- * don't line up with the schema's leaves. */
+/** `[start, len]` ranges → `CompactChunks`. */
+export function compactChunks(ranges: [number, number][]): CompactChunks {
+  for (let i = 1; i < ranges.length; i++) {
+    const [start, len] = ranges[i - 1]!
+    if (ranges[i]![0] !== start + len) return ranges
+  }
+  return ranges.length === 0 ? [] : [ranges[0]![0], ...ranges.map(([, len]) => len)]
+}
+
+/** `CompactChunks` → `[start, len]` ranges. */
+export function chunkRanges(chunks: CompactChunks): [number, number][] {
+  const [first, ...rest] = chunks
+  if (first === undefined || Array.isArray(first)) return chunks as [number, number][]
+  let at = first
+  return (rest as number[]).map(len => {
+    const range: [number, number] = [at, len]
+    at += len
+    return range
+  })
+}
+
+/** Reduce a footer to its index entry: every row group's row span, chunk
+ * ranges and stats (for `statsCols`, default every column). Null when the
+ * footer can't be indexed: a nested schema, a row group whose columns don't
+ * line up with the schema's leaves, or a column whose codec varies between
+ * row groups. */
 export function indexEntry(metadata: FileMetaData, statsCols?: readonly string[]): IndexEntry | null {
   const leaves = flatLeaves(metadata.schema)
   if (leaves === null) return null
   const wanted = statsCols === undefined ? null : new Set(statsCols)
+  const codecs: CompressionCodec[] = []
   const rowGroups: IndexedRowGroup[] = []
   let rowStart = 0
   for (const [rg, group] of metadata.row_groups.entries()) {
     if (group.columns.length !== leaves.length) return null
-    const chunks: CompactChunk[] = []
+    const ranges: [number, number][] = []
     const stats: Record<string, [StatValue, StatValue]> = {}
     for (const [i, col] of group.columns.entries()) {
       const md = col.meta_data
       const leaf = leaves[i]!
       if (md === undefined || md.path_in_schema.length !== 1 || md.path_in_schema[0] !== leaf.name || md.type !== leaf.type) return null
-      chunks.push([
-        md.codec,
-        toNumber(md.data_page_offset),
-        toNumber(md.total_compressed_size),
-        md.dictionary_page_offset === undefined ? null : toNumber(md.dictionary_page_offset),
-      ])
+      if (rg === 0) codecs.push(md.codec)
+      else if (md.codec !== codecs[i]) return null
+      ranges.push([toNumber(md.dictionary_page_offset || md.data_page_offset), toNumber(md.total_compressed_size)])
       if (wanted !== null && !wanted.has(leaf.name)) continue
       const min = statValue(md.statistics?.min_value)
       const max = statValue(md.statistics?.max_value)
       if (min !== null && max !== null) stats[leaf.name] = [min, max]
     }
     const numRows = toNumber(group.num_rows)
-    rowGroups.push({ rg, rowStart, numRows, stats, chunks })
+    rowGroups.push({ rg, rowStart, numRows, stats, chunks: compactChunks(ranges) })
     rowStart += numRows
   }
-  return { schemaJson: schemaJson(metadata.schema), rowGroups }
+  return { schemaJson: schemaJson({ schema: metadata.schema, codecs }), rowGroups }
 }
 
 /** A `FileMetaData` over `rowGroups` (some of a shard's, in order), enough
- * for hyparquet to read them and for `fetchShardData` to prune them. Offsets
- * and sizes are numbers throughout (hyparquet adds them, so they must not mix
- * with bigints). Throws when a row group doesn't match the schema. */
-export function syntheticMetadata(schema: SchemaElement[], rowGroups: IndexedRowGroup[]): FileMetaData {
+ * for hyparquet to read them and for `fetchShardData` to prune them. Each
+ * chunk's `data_page_offset` is its start, dictionary page included (the
+ * reader finds the dictionary page by its header). Offsets and sizes are
+ * numbers throughout (hyparquet adds them, so they must not mix with
+ * bigints). Throws when a row group doesn't match the schema. */
+export function syntheticMetadata({ schema, codecs }: IndexSchema, rowGroups: IndexedRowGroup[]): FileMetaData {
   const leaves = flatLeaves(schema)
   if (leaves === null) throw new Error('syntheticMetadata: schema is not flat')
+  if (codecs.length !== leaves.length) {
+    throw new Error(`syntheticMetadata: ${codecs.length} codecs, schema has ${leaves.length} columns`)
+  }
   const row_groups = rowGroups.map(g => {
-    if (g.chunks.length !== leaves.length) {
-      throw new Error(`syntheticMetadata: row group ${g.rg} has ${g.chunks.length} chunks, schema has ${leaves.length} columns`)
+    const ranges = chunkRanges(g.chunks)
+    if (ranges.length !== leaves.length) {
+      throw new Error(`syntheticMetadata: row group ${g.rg} has ${ranges.length} chunks, schema has ${leaves.length} columns`)
     }
     let bytes = 0
     const columns = leaves.map((leaf, i) => {
-      const [codec, dataPageOffset, compressedSize, dictionaryPageOffset] = g.chunks[i]!
+      const [start, compressedSize] = ranges[i]!
       bytes += compressedSize
       const stats = g.stats[leaf.name]
       return {
-        file_offset: dictionaryPageOffset ?? dataPageOffset,
+        file_offset: start,
         meta_data: {
           type: leaf.type,
           encodings: [],
           path_in_schema: [leaf.name],
-          codec,
+          codec: codecs[i]!,
           num_values: g.numRows,
           total_uncompressed_size: compressedSize,
           total_compressed_size: compressedSize,
-          data_page_offset: dataPageOffset,
-          ...(dictionaryPageOffset !== null ? { dictionary_page_offset: dictionaryPageOffset } : {}),
+          data_page_offset: start,
           ...(stats !== undefined ? { statistics: { min_value: stats[0], max_value: stats[1] } } : {}),
         },
       }
@@ -205,7 +244,7 @@ export function memRowGroupIndex(opts: MemRowGroupIndexOptions = {}): RowGroupIn
       for (const key of keys) {
         const e = entries.get(key)
         if (e === undefined) continue
-        const schema = JSON.parse(e.entry.schemaJson) as SchemaElement[]
+        const schema = JSON.parse(e.entry.schemaJson) as IndexSchema
         hits.set(key, { etag: e.etag, size: e.size, metadata: syntheticMetadata(schema, e.entry.rowGroups) })
       }
       return hits

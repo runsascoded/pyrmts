@@ -16,12 +16,14 @@
 // row groups the request's predicates could select (a hit with none reads
 // nothing). The predicates are evaluated in SQL over each row group's `stats`
 // JSON and select a superset of what `fetchShardData`'s own pruning selects,
-// which runs again on the result.
+// which runs again on the result. They read each row group once, with no
+// subquery per row group: D1 bills rows read, counting a subquery's rows too.
 import { fingerprint, indexEntry, syntheticMetadata, } from 'pyrmts';
 const DEFAULT_FILES_TABLE = 'pyramid_rg_files';
 const DEFAULT_SCHEMAS_TABLE = 'pyramid_rg_schemas';
 const DEFAULT_ROW_GROUPS_TABLE = 'pyramid_row_groups';
 const DEFAULT_FILL_CHUNK_BYTES = 512 * 1024;
+const DEFAULT_LOOKUP_SQL_BYTES = 90_000;
 // D1's cap on bound parameters per statement.
 const MAX_BINDS = 100;
 function quoteIdent(name) {
@@ -101,14 +103,34 @@ export class D1RowGroupIndex {
     }
     /** The lookup statement for `keys` and `query`: its SQL and binds. */
     lookupStatement(keys, query) {
-        const binds = [this.scope, JSON.stringify(keys)];
-        const preds = predicates(query, binds);
-        const sql = `SELECT f.key, f.etag, f.size, f.schema_fp, r.rg, r.row_start, r.num_rows, r.stats, r.chunks\n` +
-            `FROM ${this.files} f\n` +
-            `LEFT JOIN ${this.rowGroups} r ON r.scope = f.scope AND r.key = f.key` +
-            preds.map(p => `\n  AND ${p}`).join('') + '\n' +
-            `WHERE f.scope = ?1 AND f.key IN (SELECT value FROM json_each(?2))`;
-        return { sql, binds };
+        const filters = query.filters ?? [];
+        const sets = filters.map(f => 'values' in f ? valueSet(f.values) : null);
+        const limit = this.opts.lookupSqlBytes ?? DEFAULT_LOOKUP_SQL_BYTES;
+        for (;;) {
+            const binds = [this.scope, JSON.stringify(keys)];
+            const preds = predicates(query.binCol, query.range, filters, sets, binds);
+            const sql = `SELECT f.key, f.etag, f.size, f.schema_fp, r.rg, r.row_start, r.num_rows, r.stats, r.chunks\n` +
+                `FROM ${this.files} f\n` +
+                `LEFT JOIN ${this.rowGroups} r ON r.scope = f.scope AND r.key = f.key` +
+                preds.map(p => `\n  AND ${p}`).join('') + '\n' +
+                `WHERE f.scope = ?1 AND f.key IN (SELECT value FROM json_each(?2))`;
+            if (utf8.encode(sql).length <= limit)
+                return { sql, binds };
+            // Too long: merge the largest values set's neighbors pairwise, halving
+            // its ranges (or, at one range, leave the filter out).
+            let i = -1;
+            sets.forEach((set, j) => {
+                if (set !== null && set.ranges.length > 0 && (i === -1 || set.ranges.length > sets[i].ranges.length))
+                    i = j;
+            });
+            if (i === -1)
+                return { sql, binds };
+            const { type, ranges } = sets[i];
+            const merged = [];
+            for (let k = 0; k < ranges.length; k += 2)
+                merged.push([ranges[k][0], (ranges[k + 1] ?? ranges[k])[1]]);
+            sets[i] = ranges.length > 1 ? { type, ranges: merged } : null;
+        }
     }
     async lookup(keys, query) {
         const hits = new Map();
@@ -235,13 +257,14 @@ export class D1RowGroupIndex {
     }
 }
 // The request's predicates as SQL over `r.stats`, appending their binds
-// (numbered `?N`, so each is bound once). Each term passes a row group whose
-// stats for the column are missing or of another type than the value, as
-// `fetchShardData`'s pruning does; text compares bytewise (BINARY), the order
-// parquet writers compute string stats in. Terms that would exceed D1's bind
-// cap, or name a column a JSON path can't quote, are left out (selecting more
-// row groups, never fewer).
-function predicates(query, binds) {
+// (numbered `?N`, so each is bound once): JSON paths, and numbers that can't
+// be literals. Each term passes a row group whose stats for the column are
+// missing or of another type than the value, as `fetchShardData`'s pruning
+// does; text compares bytewise (BINARY), the order parquet writers compute
+// string stats in. Terms that would exceed D1's bind cap, or name a column a
+// JSON path can't quote, are left out (selecting more row groups, never
+// fewer), as are values filters whose set is null.
+function predicates(binCol, range, filters, sets, binds) {
     const out = [];
     const bind = (v) => {
         binds.push(v);
@@ -250,42 +273,91 @@ function predicates(query, binds) {
     const bounds = (col, extra) => {
         if (col.includes('"') || binds.length + 2 + extra > MAX_BINDS)
             return null;
-        return [
-            `json_extract(r.stats, ${bind(`$."${col}"[0]`)})`,
-            `json_extract(r.stats, ${bind(`$."${col}"[1]`)})`,
-        ];
+        return [`r.stats->>${bind(`$."${col}"[0]`)}`, `r.stats->>${bind(`$."${col}"[1]`)}`];
     };
+    // A finite number as a literal: `String(v)` is `JSON.stringify(v)`, so
+    // SQLite parses it to the same double as a stat of `v` in the stats JSON.
+    // (D1's SQLite parses some literals an ulp off, so a bound double can
+    // differ from the same stat.) NaN and ±Infinity are bound.
+    const number = (v) => Number.isFinite(v) ? String(v) : bind(v);
     const num = (x) => `typeof(${x}) IN ('integer', 'real')`;
-    const kind = (x) => `(CASE typeof(${x}) WHEN 'real' THEN 'integer' ELSE typeof(${x}) END)`;
-    if (query.binCol !== undefined && query.range !== undefined) {
-        const b = bounds(query.binCol, 2);
+    if (binCol !== undefined && range !== undefined) {
+        const b = bounds(binCol, 2);
         if (b !== null) {
             const [lo, hi] = b;
-            const from = bind(query.range.from.getTime());
-            const to = bind(query.range.to.getTime());
+            const from = number(range.from.getTime());
+            const to = number(range.to.getTime());
             out.push(`NOT (${num(lo)} AND ${num(hi)} AND (${hi} < ${from} OR ${lo} >= ${to}))`);
         }
     }
-    for (const filter of query.filters ?? []) {
+    filters.forEach((filter, i) => {
         if ('range' in filter) {
             const b = bounds(filter.col, 2);
             if (b === null)
-                continue;
+                return;
             const [lo, hi] = b;
-            const min = bind(filter.range.min);
-            const max = bind(filter.range.max);
+            const min = number(filter.range.min);
+            const max = number(filter.range.max);
             out.push(`NOT (${num(lo)} AND ${num(hi)} AND (${max} < ${lo} OR ${min} > ${hi}))`);
+            return;
         }
-        else {
-            const b = bounds(filter.col, 1);
-            if (b === null)
-                continue;
-            const [lo, hi] = b;
-            const values = bind(JSON.stringify(filter.values));
-            out.push(`(${lo} IS NULL OR ${hi} IS NULL OR EXISTS (SELECT 1 FROM json_each(${values}) v WHERE ` +
-                `${kind('v.value')} <> ${kind(lo)} OR ${kind('v.value')} <> ${kind(hi)} OR (v.value >= ${lo} AND v.value <= ${hi})))`);
-        }
-    }
+        const set = sets[i];
+        if (set === null || set === undefined)
+            return;
+        const b = bounds(filter.col, 0);
+        if (b === null)
+            return;
+        const [lo, hi] = b;
+        const typed = set.type === null ? null
+            : set.type === 'text' ? `typeof(${lo}) = 'text' AND typeof(${hi}) = 'text'`
+                : `${num(lo)} AND ${num(hi)}`;
+        out.push(`(${lo} IS NULL OR ${hi} IS NULL${typed === null ? '' : ` OR NOT (${typed})`} OR ${hi} >= ${search(lo, set.ranges)})`);
+    });
     return out;
+}
+const utf8 = new TextEncoder();
+function valueSet(values) {
+    if (values.length === 0)
+        return { type: null, ranges: [] };
+    let literals;
+    if (values.every((v) => typeof v === 'string')) {
+        literals = [...new Set(values)]
+            .map(v => ({ v, bytes: utf8.encode(v) }))
+            .sort((a, b) => compareBytes(a.bytes, b.bytes))
+            .map(({ v, bytes }) => textLiteral(v, bytes));
+        return { type: 'text', ranges: literals.map(l => [l, l]) };
+    }
+    if (values.every((v) => typeof v === 'number')) {
+        // As in `predicates`' `number`: SQLite parses `String(v)` as it does `v`'s stats.
+        literals = [...new Set(values.filter(Number.isFinite))].sort((a, b) => a - b).map(String);
+        return { type: 'number', ranges: literals.map(l => [l, l]) };
+    }
+    return null;
+}
+function compareBytes(a, b) {
+    const n = Math.min(a.length, b.length);
+    for (let i = 0; i < n; i++)
+        if (a[i] !== b[i])
+            return a[i] - b[i];
+    return a.length - b.length;
+}
+// A SQL text literal; as a blob cast when it holds a NUL, which SQL text can't.
+function textLiteral(v, bytes) {
+    if (!v.includes('\0'))
+        return `'${v.replaceAll("'", "''")}'`;
+    return `CAST(X'${Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('')}' AS TEXT)`;
+}
+// SQL for the start of the first of `ranges` that ends at or after `lo`, or
+// NULL if none does: a binary search, in log2(n) comparisons (and nesting
+// depth; D1 caps an expression's depth at 100). A row group [lo, hi] holds a
+// value of a range iff `hi >=` that start.
+function search(lo, ranges) {
+    const s = (a, b) => {
+        if (a === b)
+            return a === ranges.length ? 'NULL' : ranges[a][0];
+        const m = (a + b) >> 1;
+        return `iif(${lo}<=${ranges[m][1]},${s(a, m)},${s(m + 1, b)})`;
+    };
+    return s(0, ranges.length);
 }
 //# sourceMappingURL=row-group-index.js.map

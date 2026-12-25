@@ -18,6 +18,10 @@ export interface D1RowGroupIndexOptions {
     /** Max bytes of row-group JSON bound to one INSERT (D1 caps a value at
      * 2 MB). Default 512 KiB. */
     fillChunkBytes?: number;
+    /** Max bytes of SQL in a lookup statement (D1 caps a statement at 100 KB).
+     * Past it, a values filter's neighboring values are merged into ranges
+     * (selecting more row groups, never fewer). Default 90 KB. */
+    lookupSqlBytes?: number;
 }
 export declare class D1RowGroupIndex implements RowGroupIndex {
     private readonly db;

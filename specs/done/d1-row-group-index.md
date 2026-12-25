@@ -93,6 +93,17 @@ Measured in workerd's D1, through miniflare, which counts rows read as D1 does (
 
 Each version selected the same row groups. Tests run `node:sqlite` with D1's limits (`sqlLength` 100,000, `exprDepth` 100).
 
+ctbk then checked `7b19869` on prod D1, read-only. It ran `lookupStatement` with the binds inlined, on its 8,073-row-group `rides/end/1d/1024d/2023-04-09` shard, against real cell tokens:
+
+| values | rows read | `rg_manifest`: rows read | row groups selected |
+|---|---|---|---|
+| 1 | 8,077 | 8,076 (3 statements) | 2 |
+| 16 | 8,077 | 8,076 (3) | 41 |
+| 226 | 8,077 | 48,446 (8) | 578 |
+| 1,242 | 8,077 | 226,074 (30) | 2,899 |
+
+At every size, `rg_manifest` selected the same set of row groups. The 1,242-value statement was 67.6 KB, unmerged.
+
 ### Fill
 
 - On the footer path (a miss, or a fallback), after the footer is decoded and the `head` returned an etag, `fill(key, {etag, size, metadata})` runs through `waitUntil` when given (a Worker's `ctx.waitUntil`), else inline.

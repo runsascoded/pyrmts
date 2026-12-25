@@ -185,6 +185,32 @@ The handler parses `?from=&to=&bin_budget=&smooth=&smooth_mode=&<filter>=…`,
 runs the planner + fetch + stitcher, returns
 `{ records, plan: { outputTier?, outputBin, segments, smoothing, … } }`.
 
+### Row-group index (skip footer reads)
+
+Each parquet read otherwise pays a `head`, a footer range read and a footer
+decode per shard. A `RowGroupIndex` keeps one row per row group (span, byte
+offsets, min/max stats) outside the shards; a hit reads only the row groups
+the request could match, with `If-Match` on the etag recorded at fill time.
+Misses, rewritten shards and any index failure fall back to the footer path,
+which refills the index.
+
+```ts
+import { parquetBackend } from 'pyrmts'
+import { D1RowGroupIndex, r2Storage, serveQuery } from 'pyrmts-cfw'
+
+const rowGroupIndex = new D1RowGroupIndex(env.DB, {
+  statsCols: ['ts', 'station_id'],                     // default: every column
+  shouldFill: (key, md) => md.row_groups.length >= 4,  // e.g. skip churned tip shards
+})
+const pyramid = { ...avail, storage: parquetBackend(r2Storage(env.BUCKET), undefined, { rowGroupIndex }) }
+return serveQuery({ pyramid, request: req, waitUntil: p => ctx.waitUntil(p) })
+```
+
+Provision with `D1RowGroupIndex.schemaSql()`; backfill with
+`fillFromStorage(index, storage, key)`; run `index.pruneOrphans()` from a
+cron when shard keys are content-addressed. See
+[`specs/done/d1-row-group-index.md`](../../../specs/done/d1-row-group-index.md).
+
 ## API surface
 
 ### Types
@@ -232,9 +258,12 @@ runs the planner + fetch + stitcher, returns
 ### Storage backends
 
 - `StorageBackend` — row-level abstraction: `fetchSegment(segment, opts?)`.
-- `parquetBackend(byteStorage, keyTemplate)` — fetch parquet over an
-  underlying byte-level `Storage`, row-group-prune by `binCol` / `filters`,
-  decode rows.
+- `parquetBackend(byteStorage, keyTemplate, defaults?)` — fetch parquet over
+  an underlying byte-level `Storage`, row-group-prune by `binCol` / `filters`,
+  decode rows. `defaults` carries deployment-wide options (`rowGroupIndex`,
+  `metadataCache`).
+- `RowGroupIndex` — per-row-group footer index: `memRowGroupIndex()` here,
+  `D1RowGroupIndex` in `pyrmts-cfw`.
 - `d1Backend(db, tableTemplate)` (in `pyrmts-cfw`) — Cloudflare D1 / SQLite.
 - `r2Storage(bucket)` (in `pyrmts-cfw`) — R2 byte-store implementing the
   byte-level `Storage` interface, wraps with `parquetBackend`.

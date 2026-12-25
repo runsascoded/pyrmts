@@ -69,8 +69,20 @@ export type { StitchInput } from './stitch.js'
 export { pivotTallToHistogram } from './pivot.js'
 export type { PivotTallToHistogramOptions } from './pivot.js'
 
-export { fetchShardData, parquetBackend } from './fetch.js'
+export { fetchShardData, fillFromStorage, parquetBackend } from './fetch.js'
 export type { CachedMetadata, FetchOptions, FetchTrace, MetadataCache } from './fetch.js'
+export { fingerprint, indexEntry, memRowGroupIndex, schemaJson, syntheticMetadata } from './row-group-index.js'
+export type {
+  CompactChunk,
+  IndexEntry,
+  IndexedFile,
+  IndexedRowGroup,
+  MemRowGroupIndexOptions,
+  RowGroupIndex,
+  RowGroupIndexPhase,
+  RowGroupQuery,
+  StatValue,
+} from './row-group-index.js'
 
 export { validateLadders } from './ladder.js'
 export type { ValidatedTierLadder } from './ladder.js'

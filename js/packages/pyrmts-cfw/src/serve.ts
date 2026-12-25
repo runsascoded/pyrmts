@@ -67,6 +67,10 @@ export interface ServeOptions {
   // skip planning shards that shouldn't exist; tolerate404 catches the
   // residual misses (e.g. a shard the writer hasn't flushed yet).
   tolerateMissingShards?: boolean
+  // The Worker's `ctx.waitUntil`, handed to the storage backend so background
+  // work (a row-group index fill, see `parquetBackend`'s `rowGroupIndex`)
+  // outlives the response instead of delaying it.
+  waitUntil?: (promise: Promise<unknown>) => void
   // Add `access-control-allow-origin: *` to responses.
   cors?: boolean
 }
@@ -138,6 +142,7 @@ export async function serveQuery(opts: ServeOptions): Promise<Response> {
         binCol: pyramid.binCol,
         range: { from: seg.from, to: seg.to },
         ...(opts.tolerateMissingShards !== undefined ? { tolerate404: opts.tolerateMissingShards } : {}),
+        ...(opts.waitUntil !== undefined ? { waitUntil: opts.waitUntil } : {}),
       })),
     )
     const records = stitch({ pyramid, plan, shardRows })

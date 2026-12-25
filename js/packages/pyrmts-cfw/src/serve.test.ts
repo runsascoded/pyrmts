@@ -1,5 +1,5 @@
 import { parquetWriteBuffer } from 'hyparquet-writer'
-import { ManifestShardIndex, memStorage, parquetBackend, type Pyramid } from 'pyrmts'
+import { ManifestShardIndex, memRowGroupIndex, memStorage, parquetBackend, type FetchOptions, type Pyramid } from 'pyrmts'
 import { describe, expect, test } from 'vitest'
 import { serveQuery } from './serve.js'
 
@@ -55,12 +55,12 @@ function awairRawParquet(): Uint8Array {
   return new Uint8Array(buf)
 }
 
-function buildPyramid(): Pyramid {
+function buildPyramid(backendDefaults?: FetchOptions): Pyramid {
   const data = new Map<string, Uint8Array>()
   data.set('awair-17617/h1/2026-01.parquet', awairH1Parquet())
   data.set('awair-17617/raw/2026-01.parquet', awairRawParquet())
   return {
-    storage: parquetBackend(memStorage(data)),
+    storage: parquetBackend(memStorage(data), undefined, backendDefaults),
     keyTemplate: 'awair-{device_id}/{tier}/{period}.parquet',
     axis: 'time',
     binCol: 'ts',
@@ -99,6 +99,21 @@ interface ResponseBody {
 }
 
 describe('serveQuery', () => {
+  test('waitUntil carries a row-group index fill past the response', async () => {
+    const index = memRowGroupIndex()
+    const pyramid = buildPyramid({ rowGroupIndex: index })
+    const url = 'https://serve.example/?from=2026-01-01T00:00:00Z&to=2026-01-01T03:00:00Z&bin_budget=100&device_id=17617'
+    const pending: Promise<unknown>[] = []
+    const waitUntil = (p: Promise<unknown>) => { pending.push(p) }
+    const cold = await (await serveQuery({ pyramid, request: new Request(url), waitUntil })).json() as ResponseBody
+    expect(pending.length).toBe(1)
+    await Promise.all(pending)
+    expect([...index.entries.keys()]).toEqual(['awair-17617/h1/2026-01.parquet'])
+    const warm = await (await serveQuery({ pyramid, request: new Request(url), waitUntil })).json() as ResponseBody
+    expect(warm.records).toEqual(cold.records)
+    expect(pending.length).toBe(1)
+  })
+
   test('happy path returns records + plan metadata', async () => {
     const pyramid = buildPyramid()
     const url = 'https://serve.example/?'

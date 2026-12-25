@@ -155,6 +155,9 @@ export interface FetchOptionsBase {
   // Treat missing shards as empty (parquet-only — D1 has no "missing shard"
   // concept since rows live in tables, not files).
   tolerate404?: boolean
+  // Keeps background work (a row-group index fill) alive past the response:
+  // a Worker's `ctx.waitUntil`. Without it such work is awaited inline.
+  waitUntil?: (promise: Promise<unknown>) => void
 }
 
 export interface Pyramid {

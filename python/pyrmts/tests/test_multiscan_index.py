@@ -1,7 +1,7 @@
 """The `pyramid_multiscans` D1 table's DDL and row shape (`multiscan_index`)."""
 from __future__ import annotations
 
-from pyrmts_engine.multiscan_index import MultiScanRecord, multiscan_d1_ddl, multiscan_d1_row
+from pyrmts.multiscan_index import MultiScanRecord, multiscan_d1_ddl, multiscan_d1_row
 
 
 def test_multiscan_d1_ddl():

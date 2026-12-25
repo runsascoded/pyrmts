@@ -42,7 +42,7 @@ Projects that build or serve data with pyrmts, and where in each one to look for
 
 - **Static name index:** [`static_names.py`][disky-sn] and [`static_append.py`][disky-sa]. `pyrmts.intervals` builds each path's version intervals from daily scans, plans key ranges and appends each new scan. `pyrmts.runs` (`merge_sorted`, `merge_parquets`, with `MergeStats` logged) does the binary-counter tier merges and compactions. See [`specs/done/multiscan-out-of-core.md`](specs/done/multiscan-out-of-core.md).
 - **Interval store:** [`interval_store.py`][disky-is], [`interval_append.py`][disky-ia]: `islands_sql`, `append_intervals`, `key_range_pieces`, `merge_parquets`.
-- **Over-time index:** [`overtime.py`][disky-ot]: pyrmts types and monoids, `islands_sql`, and `pyrmts-engine`'s `multiscan_d1_ddl`.
+- **Over-time index:** [`overtime.py`][disky-ot]: pyrmts types and monoids, `islands_sql`, and `multiscan_d1_ddl`, which moved from `pyrmts-engine` to core `pyrmts.multiscan_index` after disky's pin (`7fea635`), so its `overtime` extra can go on the next bump.
 - **Site (CF Pages functions):** [`overTime.ts`][disky-ot-ts] (`seriesAcrossGroups`, `pyrmts-cfw`'s `MultiScanD1Index`) and [`agePyramid.ts`][disky-age] (`planQuery`).
 - **Health page:** `pyrmts-react`'s `CoverTimeline` on `/health` ([`site/src/HealthPage.tsx`][disky-health]).
 

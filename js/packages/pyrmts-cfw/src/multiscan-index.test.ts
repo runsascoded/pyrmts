@@ -1,8 +1,7 @@
-// MultiScanD1Index — reads the `pyramid_multiscans` routing manifest from D1
-// and maps rows to `MultiScanIndexEntry` (parsing the JSON scans/digests), so
-// `resolveScan` (from pyrmts) routes over D1 exactly as over the JSONL manifest.
+// MultiScanD1Index — reads the `pyramid_multiscans` manifest from D1 and maps
+// rows to `MultiScanIndexEntry` (parsing the JSON scans/digests), the entries
+// `seriesAcrossGroups` (from pyrmts) stitches over.
 
-import { resolveScan } from 'pyrmts'
 import { describe, expect, test } from 'vitest'
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import { MultiScanD1Index, multiScanDdl, multiScanEntryFromRow } from './multiscan-index.js'
@@ -55,15 +54,12 @@ describe('multiScanEntryFromRow', () => {
 })
 
 describe('MultiScanD1Index.listMultiScans', () => {
-  test('scopes by dataset and yields resolvable entries', async () => {
+  test('scopes by dataset and parses each row', async () => {
     const { db, calls } = mockD1([ROW])
     const entries = await new MultiScanD1Index(db).listMultiScans('over-time')
     expect(calls[0].sql).toContain('FROM "pyramid_multiscans" WHERE dataset = ?')
     expect(calls[0].binds).toEqual(['over-time'])
-    // The entries route via pyrmts' resolveScan — s1 → this archive at fold 1.
-    expect(resolveScan(entries, 's1')).toEqual({
-      key: 'p/base/1mo/2026-01--s0.parquet', foldIndex: 1, encoder: 'interval',
-    })
+    expect(entries).toEqual([multiScanEntryFromRow(ROW)])
   })
 
   test('applies tier + range filter', async () => {

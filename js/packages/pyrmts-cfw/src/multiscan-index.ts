@@ -1,10 +1,8 @@
-// D1 (Cloudflare SQLite) reader for the multi-scan routing manifest —
+// D1 (Cloudflare SQLite) reader for the multi-scan archive manifest,
 // `pyramid_multiscans`. pyrmts owns the DDL + row shape + this read query; the
 // consumer owns the D1 instance + migration + the WRITE (via its own CF-D1 HTTP
-// machinery). Returns `MultiScanIndexEntry[]`, which `resolveScan` /
-// `seriesAcrossGroups` (from `pyrmts`) route over — the same entries the JSONL
-// `parseMultiScanIndex` yields, so a JSONL-backed and a D1-backed reader are
-// interchangeable.
+// machinery). Returns `MultiScanIndexEntry[]`, which `seriesAcrossGroups` (from
+// `pyrmts`) stitches a key's over-time line across.
 //
 // Row shape (mirrors `pyrmts_engine.multiscan_index.multiscan_d1_row`): `scans`
 // and `digests` are JSON text (D1 has no array/object type); PK `(dataset,

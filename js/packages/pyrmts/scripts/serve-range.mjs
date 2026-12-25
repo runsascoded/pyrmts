@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // Static file server with Range / ETag / If-Match, for exercising `httpStorage`
-// and `bench-walk.mjs` over a real HTTP path locally.
+// over a real HTTP path locally.
 //
 //   node scripts/serve-range.mjs --dir /path/to/files [--port 3729] [--latency 0]
 //
 // `--latency MS` sleeps before every response, to emulate a remote origin's
 // round trip on the real code path (a simulation; the request count is what
-// the walk measures, the latency per request is the knob).
+// a client measures, the latency per request is the knob).
 
 import { createReadStream, statSync } from 'node:fs'
 import { createServer } from 'node:http'

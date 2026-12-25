@@ -133,47 +133,15 @@ export type { ManifestShardIndexOptions } from './manifest-shard-index.js'
 export { httpStorage, memStorage } from './storage.js'
 export type { HttpStorageOptions } from './storage.js'
 
-export {
-  DEFAULT_WALK_COLS,
-  SnapshotReader,
-  cpuMs,
-  newWalkStats,
-  renderFloor,
-  roundTrips,
-  rowGroupIndexFromMetadata,
-  rowGroupSummaries,
-  walkDiff,
-  wallModel,
-} from './walkdiff.js'
-export type {
-  DeltaRow,
-  Listing,
-  NodeState,
-  RowGroupIndex,
-  RowGroupSummary,
-  SnapshotReaderOptions,
-  WalkCols,
-  WalkOptions,
-  WalkResult,
-  WalkStats,
-} from './walkdiff.js'
-
 export { parsePyramidYaml, pyramidFromConfig } from './yaml.js'
 export type { PyramidConfig } from './yaml.js'
 
 export {
-  MULTISCAN_META_KEY,
   SCAN_COL,
   SCAN_HI,
   SCAN_LO,
-  diffScans,
-  diffTables,
-  extractScan,
   identities,
   keyStateCols,
-  parseMultiScanIndex,
-  readMultiScan,
-  resolveScan,
   seriesAcrossGroups,
   seriesFor,
 } from './multiscan.js'
@@ -181,22 +149,9 @@ export type {
   MultiScan,
   MultiScanEncoder,
   MultiScanIndexEntry,
-  ScanLocation,
   SeriesPoint,
   State,
 } from './multiscan.js'
-
-export {
-  alignedBlocks,
-  changesetBetween,
-  changesetFromRows,
-  changesetToRows,
-  composeChangesets,
-  diffOverSpan,
-  parseDiffIndexManifest,
-  readChangesetNode,
-} from './diffindex.js'
-export type { ChangeEntry, Changeset, DiffIndexManifest } from './diffindex.js'
 
 export { buildQueryUrl, fetchPyramidQuery } from './query.js'
 export type {

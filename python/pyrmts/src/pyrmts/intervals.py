@@ -4,8 +4,7 @@ one-scan-appendable library API over DuckDB.
 
 Core `pyrmts` (pyarrow) + `duckdb` (the `pyrmts[duckdb]` extra) — no `Pyramid`,
 no polars, so a job image that ships only `pyrmts` can run it. The inputs are
-generic relations; `pyrmts_engine.multiscan_duckdb` is the `Pyramid` adapter on
-top, and `pyrmts.consolidate_scans` (the Python fold) stays the oracle.
+generic relations.
 
 Pieces, composable per range and per process:
 

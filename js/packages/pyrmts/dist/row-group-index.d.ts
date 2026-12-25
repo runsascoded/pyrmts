@@ -1,4 +1,4 @@
-import type { FileMetaData, SchemaElement } from 'hyparquet';
+import type { CompressionCodec, FileMetaData, SchemaElement } from 'hyparquet';
 import type { ColumnFilter } from './types.js';
 /** The predicates a read prunes row groups by (`FetchOptionsBase`'s). */
 export interface RowGroupQuery {
@@ -32,8 +32,12 @@ export interface RowGroupIndex {
     onError?(e: unknown, phase: RowGroupIndexPhase, keys: readonly string[]): void;
 }
 export type RowGroupIndexPhase = 'lookup' | 'read' | 'fill' | 'drop';
-/** `[codec, data_page_offset, total_compressed_size, dictionary_page_offset | null]`. */
-export type CompactChunk = [string, number, number, number | null];
+/** A row group's column chunks as byte ranges, in leaf order. A chunk starts
+ * at its dictionary page when it has one, else at its first data page, and
+ * spans `total_compressed_size`. Stored as `[start, len0, len1, …]` when each
+ * chunk starts where the previous one ends (how writers lay out a row group),
+ * else as `[[start, len], …]`. */
+export type CompactChunks = number[] | [number, number][];
 /** A stat bound the index keeps: numbers (int64 as Number, like the reader's
  * own stat decoding) and strings. Other stat types aren't indexed, so their
  * row groups always pass. */
@@ -43,25 +47,40 @@ export interface IndexedRowGroup {
     rowStart: number;
     numRows: number;
     stats: Record<string, [StatValue, StatValue]>;
-    chunks: CompactChunk[];
+    chunks: CompactChunks;
+}
+/** What a shard's row groups share, stored once per fingerprint: the footer's
+ * schema and each leaf column's codec. */
+export interface IndexSchema {
+    schema: SchemaElement[];
+    codecs: CompressionCodec[];
 }
 /** A footer reduced to what the index stores. */
 export interface IndexEntry {
-    /** JSON of the footer's `SchemaElement[]` (bigints as numbers). */
+    /** `schemaJson` of the shard's `IndexSchema`. */
     schemaJson: string;
     rowGroups: IndexedRowGroup[];
 }
-export declare const schemaJson: (schema: SchemaElement[]) => string;
-/** Reduce a footer to its index entry: every row group's row span, compact
- * chunks and stats (for `statsCols`, default every column). Null when the
- * footer can't be indexed: a nested schema, or a row group whose columns
- * don't line up with the schema's leaves. */
+/** JSON of an `IndexSchema` (bigints as numbers): the text stored and
+ * fingerprinted once per distinct schema. */
+export declare const schemaJson: (s: IndexSchema) => string;
+/** `[start, len]` ranges → `CompactChunks`. */
+export declare function compactChunks(ranges: [number, number][]): CompactChunks;
+/** `CompactChunks` → `[start, len]` ranges. */
+export declare function chunkRanges(chunks: CompactChunks): [number, number][];
+/** Reduce a footer to its index entry: every row group's row span, chunk
+ * ranges and stats (for `statsCols`, default every column). Null when the
+ * footer can't be indexed: a nested schema, a row group whose columns don't
+ * line up with the schema's leaves, or a column whose codec varies between
+ * row groups. */
 export declare function indexEntry(metadata: FileMetaData, statsCols?: readonly string[]): IndexEntry | null;
 /** A `FileMetaData` over `rowGroups` (some of a shard's, in order), enough
- * for hyparquet to read them and for `fetchShardData` to prune them. Offsets
- * and sizes are numbers throughout (hyparquet adds them, so they must not mix
- * with bigints). Throws when a row group doesn't match the schema. */
-export declare function syntheticMetadata(schema: SchemaElement[], rowGroups: IndexedRowGroup[]): FileMetaData;
+ * for hyparquet to read them and for `fetchShardData` to prune them. Each
+ * chunk's `data_page_offset` is its start, dictionary page included (the
+ * reader finds the dictionary page by its header). Offsets and sizes are
+ * numbers throughout (hyparquet adds them, so they must not mix with
+ * bigints). Throws when a row group doesn't match the schema. */
+export declare function syntheticMetadata({ schema, codecs }: IndexSchema, rowGroups: IndexedRowGroup[]): FileMetaData;
 /** First 16 hex chars of the SHA-256 of `text`. */
 export declare function fingerprint(text: string): Promise<string>;
 export interface MemRowGroupIndexOptions {

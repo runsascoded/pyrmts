@@ -6,6 +6,10 @@
 //   pyramid_rg_schemas(fp, schema)                                         PK fp
 //   pyramid_row_groups(scope, key, rg, row_start, num_rows, stats, chunks) PK (scope, key, rg)
 //
+// `schema` is a shard's schema and per-column codecs (`IndexSchema`), shared
+// by every shard with the same; `chunks` is a row group's column-chunk byte
+// ranges (`CompactChunks`), `stats` its `{col: [min, max]}`.
+//
 // A fill is one `db.batch` (a transaction), so a files row exists only beside
 // all of its row groups; a reader needs no completeness check. A lookup is one
 // statement for all of a segment's keys: the files rows, LEFT JOINed to the

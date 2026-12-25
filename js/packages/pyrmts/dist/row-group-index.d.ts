@@ -38,9 +38,10 @@ export type RowGroupIndexPhase = 'lookup' | 'read' | 'fill' | 'drop';
  * chunk starts where the previous one ends (how writers lay out a row group),
  * else as `[[start, len], …]`. */
 export type CompactChunks = number[] | [number, number][];
-/** A stat bound the index keeps: numbers (int64 as Number, like the reader's
- * own stat decoding) and strings. Other stat types aren't indexed, so their
- * row groups always pass. */
+/** A stat bound the index keeps: numbers (int64 as Number, and timestamps and
+ * dates, which hyparquet decodes to `Date`, as epoch ms, like the reader's own
+ * stat decoding) and strings. Other stat types aren't indexed, so their row
+ * groups always pass. */
 export type StatValue = number | string;
 export interface IndexedRowGroup {
     rg: number;

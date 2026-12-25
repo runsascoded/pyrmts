@@ -29,6 +29,8 @@ function statValue(v) {
         return Number(v);
     if (typeof v === 'string')
         return v;
+    if (v instanceof Date)
+        return Number.isFinite(v.getTime()) ? v.getTime() : null;
     return null;
 }
 const toNumber = (v) => typeof v === 'bigint' ? Number(v) : v;

@@ -5,6 +5,8 @@ export { serveQuery } from './serve.js';
 export type { ServeOptions } from './serve.js';
 export { D1ShardIndex } from './shard-index.js';
 export type { D1ShardIndexOptions, SchemaDiff, SchemaObject } from './shard-index.js';
+export { D1RowGroupIndex } from './row-group-index.js';
+export type { D1RowGroupIndexOptions } from './row-group-index.js';
 export { MultiScanD1Index, multiScanDdl, multiScanEntryFromRow } from './multiscan-index.js';
 export type { ListMultiScansFilter, MultiScanD1IndexOptions } from './multiscan-index.js';
 export { PENDING_GRACE_MS, computeAndStoreSnapshot, getBuildsHealth, pyramidCover, readCachedSnapshot, } from './health.js';

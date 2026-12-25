@@ -1,9 +1,11 @@
 import { type FileMetaData } from 'hyparquet';
+import type { RowGroupIndex } from './row-group-index.js';
 import { type FetchOptionsBase, type Row, type Storage, type StorageBackend } from './types.js';
 export interface FetchOptions extends FetchOptionsBase {
     initialFetchSize?: number;
     trace?: FetchTrace[];
     metadataCache?: MetadataCache;
+    rowGroupIndex?: RowGroupIndex;
 }
 /** A cached decoded footer plus what validates it. */
 export interface CachedMetadata {
@@ -37,5 +39,6 @@ export interface FetchTrace {
     phase: 'metadata' | 'data';
 }
 export declare function fetchShardData(storage: Storage, key: string, opts?: FetchOptions): Promise<Row[]>;
-export declare function parquetBackend(storage: Storage, _keyTemplate?: string): StorageBackend<FetchOptions>;
+export declare function parquetBackend(storage: Storage, _keyTemplate?: string, defaults?: FetchOptions): StorageBackend<FetchOptions>;
+export declare function fillFromStorage(index: RowGroupIndex, storage: Storage, key: string, opts?: Pick<FetchOptions, 'initialFetchSize'>): Promise<boolean>;
 //# sourceMappingURL=fetch.d.ts.map

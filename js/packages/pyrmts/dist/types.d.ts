@@ -72,6 +72,7 @@ export interface FetchOptionsBase {
     };
     filters?: ColumnFilter[];
     tolerate404?: boolean;
+    waitUntil?: (promise: Promise<unknown>) => void;
 }
 export interface Pyramid {
     storage: StorageBackend;

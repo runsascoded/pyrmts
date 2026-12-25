@@ -8,6 +8,7 @@ export interface ServeOptions {
     earliestWatermarks?: Record<string, Date> | ((req: Request) => Promise<Record<string, Date>> | Record<string, Date>);
     earliestPerShard?: Record<string, Date> | ((req: Request) => Promise<Record<string, Date>> | Record<string, Date>);
     tolerateMissingShards?: boolean;
+    waitUntil?: (promise: Promise<unknown>) => void;
     cors?: boolean;
 }
 export declare function serveQuery(opts: ServeOptions): Promise<Response>;

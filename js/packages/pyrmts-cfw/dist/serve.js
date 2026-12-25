@@ -74,6 +74,7 @@ export async function serveQuery(opts) {
             binCol: pyramid.binCol,
             range: { from: seg.from, to: seg.to },
             ...(opts.tolerateMissingShards !== undefined ? { tolerate404: opts.tolerateMissingShards } : {}),
+            ...(opts.waitUntil !== undefined ? { waitUntil: opts.waitUntil } : {}),
         })));
         const records = stitch({ pyramid, plan, shardRows });
         result = {

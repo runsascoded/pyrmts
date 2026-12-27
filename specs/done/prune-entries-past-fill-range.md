@@ -67,4 +67,7 @@ Core, in `python/pyrmts/tests/test_gap_discovery.py`:
 - [x] The tests pass; 1 and 4 failed before the fix, and 2, 3, 5 and 7 passed before it.
 - [x] Mutations: dropping the `skip_rungs` filter fails 6; the spec's `to`-side hull fails 5 and `test_entry_reaching_outside_the_range_is_rebuilt_but_kept`.
 - [x] `pyrmts-engine build -f` over `(genesis, now)` prunes an entry that starts before genesis, once every overlapping shard is rebuilt (test 1 runs `build_local`, which the CLI calls).
-- [ ] ctbk follow-up, done by the ctbk session and not here: bump the pyrmts pin and rebuild the engine image (`engine-image.yml`). Then confirm a fill logs `pruned 1 spent entries (0 remain)` for a day-aligned entry. ctbk keeps `ctbk gbfs invalidate -P` as a manual tool.
+- ctbk follow-up, done by the ctbk session (it keeps `ctbk gbfs invalidate -P` as a manual tool):
+  - [x] Pin bump: ctbk `b1e6e842` moves `pyproject.toml` and `uv.lock` from `3611dde` to `bd92455`; only pyrmts' three packages changed in the lock, and ctbk's 298 tests pass.
+  - [x] Engine image: ctbk's CI now builds the base from `python/pyrmts_engine/Dockerfile` at the pinned commit (`ARG PYRMTS` in ctbk's `gbfs/engine/Dockerfile`; polars 1.44.1, pyarrow 22.0.0). `ctbk-engine:b1e6e842` is live as job-definition revision 11. Its nightly smg-v1 fill was a no-op: 379 expected, 343 present, 36 open-period deferred, 0 written.
+  - [ ] Live prune: confirm a fill logs `pruned 1 spent entries (0 remain)` for a day-aligned entry. The journal is empty, and seeding a pre-genesis entry would force a rebuild of the 256-day shards (about an hour on Batch), so this waits for a real day-aligned invalidation. Tests 1 and 4 cover the logic.

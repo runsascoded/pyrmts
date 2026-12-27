@@ -1142,7 +1142,8 @@ def build_local(
             else:
                 now = datetime.now(timezone.utc)
                 fresh = {**write_times, **{k: now for k in written_slots}}
-                n_pruned, n_left = prune_spent(pyramid, plan.outputs, mtimes=fresh, within=(from_, to))
+                n_pruned, n_left = prune_spent(
+                    pyramid, plan.outputs, mtimes=fresh, within=(from_, to), skip_rungs=skip_rungs)
                 err(f"invalidations: pruned {n_pruned} spent entries ({n_left} remain)")
     finally:
         window_pool.shutdown(wait=True, cancel_futures=True)

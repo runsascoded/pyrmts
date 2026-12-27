@@ -287,3 +287,41 @@ def test_multi_unit_calendar_rungs_mid_year_genesis_and_tip():
         ('1y', '2025-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00',
          '2025-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00'),
     ]
+
+
+@pytest.mark.parametrize('tiers', [
+    [Tier(name='1m', bin='1min', shards=('5min', '1h'))],
+    [Tier(name='1m', bin='1min', shards=('5min', '10min', '30min', '1h', '3h', '12h', '1d'))],
+    [
+        Tier(name='q', bin='15min', shards=('6h', '1d')),
+        Tier(name='h', bin='1h', shards=('1d', '4d')),
+        Tier(name='d', bin='1d', shards=('4d',)),
+    ],
+    [Tier(name='1mo', bin='1mo', shards=('1y', '4y'))],
+])
+def test_extending_from_earlier_only_adds_shards_starting_before_it(tiers):
+    """`prune_spent` judges an entry starting before a fill's range against
+    the cover over `(entry start, to)`. That reads the same slots the fill's
+    own cover did, because moving `from` earlier keeps every shard and adds
+    only shards that start before the old `from`: `last_max` and the trailing
+    walk depend on `to` alone (`specs/prune-entries-past-fill-range.md`)."""
+    from datetime import timedelta
+    p = _pyramid(tiers)
+    base = datetime(2021, 3, 1, tzinfo=UTC)
+    step = timedelta(hours=7, minutes=35) if tiers[0].bin != '1mo' else timedelta(days=97)
+    times = [base + i * step for i in range(24)]
+
+    def cover(f, t):
+        return {e.key: (e.tier, e.shard_dur, e.period_start, e.period_end) for e in list_expected_shards(p, (f, t))}
+
+    n_added = 0
+    for c, to in enumerate(times):
+        for b in range(c):
+            inner = cover(times[b], to)
+            for a in range(b):
+                outer = cover(times[a], to)
+                assert {key: v for key, v in outer.items() if key in inner} == inner
+                added = {key: v for key, v in outer.items() if key not in inner}
+                assert [key for key, v in added.items() if v[2] >= times[b]] == []
+                n_added += len(added)
+    assert n_added > 0

@@ -205,3 +205,48 @@ def test_repair_registers_changed_md5_vs_initial_build():
         (H_KEY, False),   # initial build (superseded content)
         (H_KEY, True),    # repair
     ]
+
+
+def test_entry_ending_past_the_range_is_kept_while_a_live_shard_there_predates_it():
+    """`specs/prune-entries-past-fill-range.md` judges an entry that starts
+    before `within` against the cover reaching back to its start, but not one
+    that ends past `within`: extending `to` changes the cover's trailing rungs.
+    Here a cover to Jan 9 would pick h@1d Jan 7 and 8, never the h@4d Jan 7
+    tile (it ends Jan 11), so the stale tile would go unseen and the entry
+    would be dropped."""
+    from pyrmts_engine import prune_spent
+    pyramid = make_pyramid(storage=MemStorage())
+    within = (FROM, utc(2026, 1, 8))
+    expected = list_expected_shards(pyramid, within)
+    mtimes = {e.key: T_REBUILD for e in expected} | {'pyr/h/4d/2026-01-07.parquet': T_INIT}
+    entry = (utc(2026, 1, 6), utc(2026, 1, 9))
+    invalidate(pyramid, entry, now=T_REQ)
+    assert prune_spent(pyramid, expected, mtimes=mtimes, within=within) == (0, 1)
+    assert [(i.start, i.end) for i in load_invalidations(pyramid)[0]] == [entry]
+
+
+def test_skipped_rungs_hold_an_entry_neither_inside_the_range_nor_before_it():
+    """`build_local` leaves the source's rungs out of `expected` (it never
+    rebuilds them; their owner does), and the cover before `within` leaves
+    them out too. Here q@1d is the skipped rung and still predates both
+    entries; everything else was rebuilt."""
+    from pyrmts_engine import prune_spent
+    pyramid = make_pyramid(storage=MemStorage())
+    skip = {('q', '1d')}
+    within = (utc(2026, 1, 3), utc(2026, 1, 8))
+    expected = [e for e in list_expected_shards(pyramid, within) if (e.tier, e.shard_dur) not in skip]
+    mtimes = {
+        e.key: T_INIT if (e.tier, e.shard_dur) in skip else T_REBUILD
+        for e in list_expected_shards(pyramid, (FROM, within[1]))
+    }
+    invalidate(pyramid, (utc(2026, 1, 4), utc(2026, 1, 5)), now=T_REQ)
+    invalidate(pyramid, (FROM, utc(2026, 1, 4)), now=T_REQ)
+    assert sorted(k for k, t in mtimes.items() if t == T_INIT) == [
+        'pyr/q/1d/2026-01-02.parquet',
+        'pyr/q/1d/2026-01-03.parquet',
+        'pyr/q/1d/2026-01-04.parquet',
+        'pyr/q/1d/2026-01-05.parquet',
+        'pyr/q/1d/2026-01-06.parquet',
+        'pyr/q/1d/2026-01-07.parquet',
+    ]
+    assert prune_spent(pyramid, expected, mtimes=mtimes, within=within, skip_rungs=skip) == (2, 0)

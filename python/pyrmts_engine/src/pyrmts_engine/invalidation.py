@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from pyrmts import ExpectedShard, Pyramid, template_has_hash
+from pyrmts import ExpectedShard, Pyramid, list_expected_shards, template_has_hash
 from pyrmts.invalidation import (  # noqa: F401 — back-compat re-exports
     CAS_ATTEMPTS,
     JOURNAL_BASENAME,
@@ -92,6 +92,7 @@ def prune_spent(
     *,
     mtimes: dict[str, datetime | None] | None = None,
     within: tuple[datetime, datetime] | None = None,
+    skip_rungs: set[tuple[str, str]] | None = None,
 ) -> tuple[int, int]:
     """Drop journal entries with no remaining stale overlap (idempotent
     by construction: replaying a spent entry finds nothing stale). Called
@@ -99,22 +100,38 @@ def prune_spent(
     (`slot_write_times`); re-listed unless provided (hashless only — a
     hashed template must pass registry-derived ones).
 
-    `within`: the range `expected` was enumerated over. An entry not
-    contained in it is kept — slots it overlaps outside the range were
-    never considered, so "nothing stale in `expected`" doesn't make it
-    spent. Returns `(n_pruned, n_remaining)`."""
+    `within`: the range `expected` was enumerated over; `None` means the
+    whole universe. An entry inside it is spent iff nothing in `expected`
+    is stale for it. An entry starting before it is also judged against
+    the cover over `(entry start, within end)`, less `skip_rungs` (the
+    rungs `expected` leaves out). That cover keeps every slot of
+    `expected` and adds only slots starting before `within`, so absent
+    slots there (pre-genesis time) let the entry go, and built ones that
+    predate it keep it. An entry ending past `within` is kept: extending
+    `to` changes the cover's trailing rungs, so a cover to the entry's end
+    can miss a live shard that predates it. That case heals once a fill's
+    range reaches past the entry. Returns `(n_pruned, n_remaining)`."""
     key = journal_key(pyramid)
     if mtimes is None:
         mtimes = slot_write_times(pyramid)
+    skip_rungs = skip_rungs or set()
+
+    def spent(inv: Invalidation) -> bool:
+        if within is not None and inv.end > within[1]:
+            return False
+        cover = expected
+        if within is not None and inv.start < within[0]:
+            cover = expected + [
+                e for e in list_expected_shards(pyramid, (inv.start, within[1]))
+                if e.period_start < within[0] and (e.tier, e.shard_dur) not in skip_rungs
+            ]
+        return not stale_keys_for(cover, mtimes, [inv])
+
     for attempt in range(CAS_ATTEMPTS):
         invs, etag = load_invalidations(pyramid)
         if not invs:
             return 0, 0
-        keep = [
-            inv for inv in invs
-            if (within is not None and not (within[0] <= inv.start and inv.end <= within[1]))
-            or stale_keys_for(expected, mtimes, [inv])
-        ]
+        keep = [inv for inv in invs if not spent(inv)]
         if len(keep) == len(invs):
             return 0, len(invs)
         try:

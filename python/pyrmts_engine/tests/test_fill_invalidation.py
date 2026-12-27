@@ -243,3 +243,93 @@ def test_windowed_extension_fill_with_journal_entries_discovers_in_full():
         pyramid, genesis=FROM, now=TO, pyramid_name='test', fill_all=True, window=timedelta(hours=1))
     assert sorted(r.gap.key for r in results if r.status == 'wrote') == JAN4_KEYS
     assert load_invalidations(pyramid)[0] == []
+
+
+# `specs/prune-entries-past-fill-range.md`: ctbk's smg-v1 journaled a
+# day-aligned `[00:00, …)` entry over a pyramid whose genesis is 01:15, and a
+# fill over `(genesis, now)` rebuilt every overlapping shard but kept it.
+PRE_GENESIS = (FROM - timedelta(minutes=75), utc(2026, 1, 4))
+PRE_GENESIS_KEYS = [
+    'pyr/d/4d/2025-12-30.parquet',
+    'pyr/d/4d/2026-01-03.parquet',
+    'pyr/h/4d/2025-12-30.parquet',
+    'pyr/h/4d/2026-01-03.parquet',
+    'pyr/q/1d/2026-01-02.parquet',
+    'pyr/q/1d/2026-01-03.parquet',
+]
+# Built over [FROM, TO), but not covered by a fill over [Jan 7, TO).
+PARTIAL = (utc(2026, 1, 7), TO)
+BEFORE_PARTIAL = (utc(2026, 1, 4), TO)
+
+
+def _prune_lines(capsys) -> list[str]:
+    return [l for l in capsys.readouterr().err.splitlines() if l.startswith('invalidations: pruned')]
+
+
+def test_entry_starting_before_the_range_with_no_shards_there_is_pruned(capsys):
+    clock = [T_INIT]
+    pyramid, _ = _clocked_build(clock)
+    invalidate(pyramid, PRE_GENESIS, now=T_REQ)
+    clock[0] = T_REBUILD
+    capsys.readouterr()
+    result = _fill(pyramid)
+    assert sorted(w.key for w in result.written) == PRE_GENESIS_KEYS
+    assert _prune_lines(capsys) == ['invalidations: pruned 1 spent entries (0 remain)']
+    assert load_invalidations(pyramid)[0] == []
+
+
+def _partial_fill(capsys):
+    clock = [T_INIT]
+    pyramid, _ = _clocked_build(clock)
+    invalidate(pyramid, BEFORE_PARTIAL, now=T_REQ)
+    clock[0] = T_REBUILD
+    capsys.readouterr()
+    result = build_local(pyramid, PARTIAL, WideShardSource(pyramid, shard_dur='6h'), pyramid_name='test', fill=True)
+    assert sorted(w.key for w in result.written) == [
+        'pyr/h/1d/2026-01-07.parquet',
+        'pyr/q/1d/2026-01-07.parquet',
+    ]
+    return pyramid, clock
+
+
+def test_partial_fill_keeps_an_entry_whose_earlier_shards_it_did_not_rebuild(capsys):
+    """q@1d Jan 4–6 and the Jan 3 4d tiles still predate the entry."""
+    pyramid, _ = _partial_fill(capsys)
+    assert _prune_lines(capsys) == ['invalidations: pruned 0 spent entries (1 remain)']
+    assert [(i.start, i.end) for i in load_invalidations(pyramid)[0]] == [BEFORE_PARTIAL]
+
+
+def test_full_fill_after_a_partial_one_prunes_the_entry(capsys):
+    pyramid, clock = _partial_fill(capsys)
+    clock[0] = T_REBUILD + timedelta(days=1)
+    capsys.readouterr()
+    result = _fill(pyramid)
+    assert sorted(w.key for w in result.written) == [
+        'pyr/d/4d/2026-01-03.parquet',
+        'pyr/h/4d/2026-01-03.parquet',
+        'pyr/q/1d/2026-01-04.parquet',
+        'pyr/q/1d/2026-01-05.parquet',
+        'pyr/q/1d/2026-01-06.parquet',
+    ]
+    assert _prune_lines(capsys) == ['invalidations: pruned 1 spent entries (0 remain)']
+    assert load_invalidations(pyramid)[0] == []
+
+
+def test_hashed_entry_starting_before_the_range_with_no_shards_there_is_pruned(capsys):
+    """Write times come from registry rows keyed by slot, the keys
+    `list_expected_shards` yields, so the cover before `from` is judged the
+    same way."""
+    pyramid = make_pyramid()
+    pyramid.keyTemplate = pyramid.keyTemplate.replace('.parquet', '.{hash:12}.parquet')
+    write_base_shards(pyramid)
+    index = MemShardIndex()
+    build_local(pyramid, (FROM, TO), WideShardSource(pyramid, shard_dur='6h'), pyramid_name='test', shard_index=index)
+    t_init_ms = int(T_INIT.timestamp() * 1000)
+    index.records = [replace(r, written_at_ms=t_init_ms) for r in index.records]
+    invalidate(pyramid, PRE_GENESIS, now=T_REQ)
+    capsys.readouterr()
+
+    result = _fill(pyramid, shard_index=index)
+    assert sorted(w.key.split('.')[0] + '.parquet' for w in result.written) == PRE_GENESIS_KEYS
+    assert _prune_lines(capsys) == ['invalidations: pruned 1 spent entries (0 remain)']
+    assert load_invalidations(pyramid)[0] == []

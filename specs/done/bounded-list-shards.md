@@ -1,6 +1,6 @@
 # Bound `listShards` on the serving path: read only the tiers and periods a plan can use
 
-From the ctbk session, 2026-12-29. Implemented in pyrmts the same day; ctbk adoption and its prod measurement are open (see Acceptance).
+From the ctbk session, 2026-12-29. Implemented in pyrmts the same day; ctbk deployed it for `/api/avail-v3` and measured it in prod on 2026-12-30 (see Acceptance).
 
 ## Context
 
@@ -64,5 +64,9 @@ ctbk's inventory is inflated: its GC has been off since 2026-07-28, so `avail-v6
 - [x] A planner test pins that a pre-genesis 1-year window on an inventory like ctbk's `avail-v6` (every rung kept) lists only the tiers and periods the plan reads, and yields the same plan as listing everything.
 - [x] `EXPLAIN QUERY PLAN` for the new query shows the index seek on both bounds.
 - [x] Release a dist that ctbk can pin: `1e65849` (from `41b9ce1`, CI green); ctbk messaged with the adoption steps.
-- [ ] ctbk: apply the `pyramid_shards_tier_period` DDL (`pyrmts-ops d1 schema`) to `ctbk-gbfs`, then switch to `planGeoQueryFromIndex`. As of 2026-12-30: `/api/avail-v3` switched (`tiersPerRound: 12`, ctbk `9f6f3186`, not deployed); the DDL waits for `avail-v6`'s min-cover GC to drain (90k → ~360 rows); `rides_v1.ts` stays on the windowed listing (no `watermarks`, not over budget).
-- [ ] ctbk measures `X-D1-Rows-Read` on a cold 1-year `/api/avail-v3` request for one station (`?_cb=` busts the edge cache). Before: 90,393; target: under 2k with today's inventory.
+- [x] ctbk: apply the `pyramid_shards_tier_period` DDL to `ctbk-gbfs` (~11:03Z 2026-12-30) and switch to `planGeoQueryFromIndex`: `/api/avail-v3` with `tiersPerRound: 12` (ctbk `9f6f3186`, deployed). `rides_v1.ts` stays on the windowed listing by choice (no `watermarks`, not over budget).
+- [x] ctbk measures `X-D1-Rows-Read` on a cold 1-year `/api/avail-v3` request for one station (`cells=s:3617.02`, `bin_budget=1124`). Before: 90,393; target: under 2k with today's inventory. Measured, in the order things landed:
+  - Bounded listing, no tier index, 90k-row inventory: 88,359. The output tier's first query read 85,436 through `pyramid_shards_period`, as predicted under Implementation notes.
+  - After `avail-v6`'s min-cover GC drained (90,164 superseded rows deleted, 351 left), still no tier index: ~2,740.
+  - With the tier index: ~2,370. About 1.5k of that is row-group-index lookups (the 256 d tile), not the listing.
+  - So the request total misses the 2k target, but the listing is no longer the main cost. The index-plus-90k-inventory case was never measured, since the drain landed first. Closed-history records and plan segments are the same before and after.

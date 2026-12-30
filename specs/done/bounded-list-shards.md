@@ -62,6 +62,6 @@ ctbk's inventory is inflated: its GC has been off since 2026-07-28, so `avail-v6
 - [x] Conformance tests in `shard-index-conformance.ts` cover the tier/period filter against D1 (`node:sqlite`) and the manifest index.
 - [x] A planner test pins that a pre-genesis 1-year window on an inventory like ctbk's `avail-v6` (every rung kept) lists only the tiers and periods the plan reads, and yields the same plan as listing everything.
 - [x] `EXPLAIN QUERY PLAN` for the new query shows the index seek on both bounds.
-- [ ] Release a dist that ctbk can pin.
+- [x] Release a dist that ctbk can pin: `1e65849` (from `41b9ce1`, CI green); ctbk messaged with the adoption steps.
 - [ ] ctbk: apply the `pyramid_shards_tier_period` DDL (`pyrmts-ops d1 schema`) to `ctbk-gbfs`, then switch `avail_geo.ts` and `rides_v1.ts` to `planGeoQueryFromIndex`.
 - [ ] ctbk measures `X-D1-Rows-Read` on a cold 1-year `/api/avail-v3` request for one station (`?_cb=` busts the edge cache). Before: 90,393; target: under 2k with today's inventory.

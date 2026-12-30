@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- a pyramid of time bins: each tier has half as many, twice as wide -->
+  <g fill="#fbbf24">
+    <rect x="2" y="23" width="5.8" height="6" rx="1"/>
+    <rect x="9.4" y="23" width="5.8" height="6" rx="1"/>
+    <rect x="16.8" y="23" width="5.8" height="6" rx="1"/>
+    <rect x="24.2" y="23" width="5.8" height="6" rx="1"/>
+  </g>
+  <g fill="#f59e0b">
+    <rect x="5.7" y="15.5" width="9.5" height="6" rx="1"/>
+    <rect x="16.8" y="15.5" width="9.5" height="6" rx="1"/>
+  </g>
+  <rect x="9.4" y="8" width="13.2" height="6" rx="1" fill="#f97316"/>
+  <path d="M16 1.5 L20 6.5 H12 Z" fill="#ea580c"/>
+</svg>

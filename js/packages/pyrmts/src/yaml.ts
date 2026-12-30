@@ -20,6 +20,7 @@
 //     - { name: h1,  bin: 1h,   shards: [1d, 1mo] }
 
 import { validateKeyTemplate } from './keys.js'
+import { checkFooterThresholds, DEFAULT_INDEX_MIN_FOOTER_BYTES } from './row-group-index.js'
 import { parse as parseYaml } from 'yaml'
 import type {
   Axis,
@@ -47,6 +48,20 @@ export interface PyramidConfig {
   tiers: Tier[]
   geo?: GeoSpec
   identityRollup?: IdentityRollup
+  rowGroupIndex?: RowGroupIndexConfig
+}
+
+/** The optional `rowGroupIndex` block: write- and serve-time thresholds for
+ * the row-group index, kept in one place so their invariant
+ * (`indexMinFooterBytes ≤ maxFooterBytes`) is checked when parsed. Serving
+ * passes `maxFooterBytes` to `fetchShardData` / `parquetBackend`, and
+ * `statsCols` / `fillChunkBytes` to the index (`D1RowGroupIndex`); Python
+ * writers index footers of at least `indexMinFooterBytes`. */
+export interface RowGroupIndexConfig {
+  indexMinFooterBytes: number
+  maxFooterBytes?: number
+  statsCols?: string[]
+  fillChunkBytes?: number
 }
 
 const VALID_AXES = new Set<Axis>(['time', 'step'])
@@ -84,6 +99,9 @@ export function parsePyramidYaml(text: string): PyramidConfig {
   if (root.geo !== undefined) cfg.geo = parseGeo(root.geo)
   if (root.identityRollup !== undefined) {
     cfg.identityRollup = parseIdentityRollup(root.identityRollup, cfg.geo)
+  }
+  if (root.rowGroupIndex !== undefined && root.rowGroupIndex !== null) {
+    cfg.rowGroupIndex = parseRowGroupIndex(root.rowGroupIndex)
   }
   validateShardPlaceholder(cfg.keyTemplate, cfg.tiers)
   validateKeyTemplate(cfg.keyTemplate)
@@ -302,4 +320,46 @@ function parseTiers(raw: unknown): Tier[] {
       shards,
     }
   })
+}
+
+const ROW_GROUP_INDEX_KEYS = new Set(['indexMinFooterBytes', 'maxFooterBytes', 'statsCols', 'fillChunkBytes'])
+
+// Mirrors Python's `_parse_row_group_index`.
+function parseRowGroupIndex(raw: unknown): RowGroupIndexConfig {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('parsePyramidYaml: `rowGroupIndex` must be a mapping')
+  }
+  const r = raw as Record<string, unknown>
+  const unknown = Object.keys(r).filter(k => !ROW_GROUP_INDEX_KEYS.has(k)).sort()
+  if (unknown.length) {
+    throw new Error(`parsePyramidYaml: rowGroupIndex: unknown keys ${JSON.stringify(unknown)}`)
+  }
+  const size = (name: string, lo: number): number | undefined => {
+    const v = r[name]
+    if (v === undefined || v === null) return undefined
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < lo) {
+      throw new Error(`parsePyramidYaml: rowGroupIndex.${name} must be an int ≥ ${lo} (got ${JSON.stringify(v)})`)
+    }
+    return v
+  }
+  const cfg: RowGroupIndexConfig = {
+    indexMinFooterBytes: size('indexMinFooterBytes', 0) ?? DEFAULT_INDEX_MIN_FOOTER_BYTES,
+  }
+  const maxFooterBytes = size('maxFooterBytes', 0)
+  if (maxFooterBytes !== undefined) cfg.maxFooterBytes = maxFooterBytes
+  const fillChunkBytes = size('fillChunkBytes', 1)
+  if (fillChunkBytes !== undefined) cfg.fillChunkBytes = fillChunkBytes
+  const statsCols = r.statsCols
+  if (statsCols !== undefined && statsCols !== null) {
+    if (!Array.isArray(statsCols) || !statsCols.every(c => typeof c === 'string')) {
+      throw new Error('parsePyramidYaml: rowGroupIndex.statsCols must be a list of column names')
+    }
+    cfg.statsCols = statsCols
+  }
+  try {
+    checkFooterThresholds(cfg.indexMinFooterBytes, cfg.maxFooterBytes)
+  } catch (e) {
+    throw new Error(`parsePyramidYaml: rowGroupIndex: ${(e as Error).message}`)
+  }
+  return cfg
 }

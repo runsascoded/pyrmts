@@ -49,7 +49,11 @@ export interface RowGroupIndex {
   onError?(e: unknown, phase: RowGroupIndexPhase, keys: readonly string[]): void
 }
 
-export type RowGroupIndexPhase = 'lookup' | 'read' | 'fill' | 'drop'
+/** Where an index event happened: `lookup`, `read` (an index hit's data
+ * read), `fill` and `drop` are failures the read survived;
+ * `footer-too-large` is a read refused because the key wasn't indexed and
+ * its footer is over `maxFooterBytes` (the read throws `FooterTooLarge`). */
+export type RowGroupIndexPhase = 'lookup' | 'read' | 'fill' | 'drop' | 'footer-too-large'
 
 /** A row group's column chunks as byte ranges, in leaf order. A chunk starts
  * at its dictionary page when it has one, else at its first data page, and
@@ -167,6 +171,94 @@ export function indexEntry(metadata: FileMetaData, statsCols?: readonly string[]
     rowStart += numRows
   }
   return { schemaJson: schemaJson({ schema: metadata.schema, codecs }), rowGroups }
+}
+
+/** A fill, precomputed: what `D1RowGroupIndex` writes for one shard, as a
+ * payload a writer can build where the footer is (pyrmts' Python writer builds
+ * the identical payload, `pyrmts.row_group_index.row_group_fill`) and send to
+ * `D1RowGroupIndex.put`, directly or through a proxy. */
+export interface RowGroupFill {
+  key: string
+  /** The object's etag, as the reader's storage reports it (R2: unquoted). */
+  etag: string
+  size: number
+  /** `schemaJson` of the shard's `IndexSchema`. */
+  schema: string
+  /** `fingerprint(schema)`. */
+  fp: string
+  /** Row groups in the shard. */
+  nRgs: number
+  /** Epoch ms. */
+  filledAt: number
+  /** The row groups, each `[rg, rowStart, numRows, stats, chunks]`, as JSON
+   * arrays of them: one INSERT each, each within about `fillChunkBytes`
+   * (or one row group, if that is longer). */
+  rowGroups: string[]
+}
+
+export interface RowGroupFillOptions {
+  /** Columns whose min/max are kept (default: every column). */
+  statsCols?: readonly string[]
+  /** Clock (epoch ms) for `filledAt`. Default `Date.now`. */
+  now?: () => number
+  /** Max length of one `rowGroups` element (D1 caps a bound value at 2 MB).
+   * Default `DEFAULT_FILL_CHUNK_BYTES`. Measured in UTF-16 code units (JS
+   * string length); the stats are ASCII unless a value or column name isn't. */
+  fillChunkBytes?: number
+}
+
+export const DEFAULT_FILL_CHUNK_BYTES = 512 * 1024
+
+/** Footers at least this long are indexed when written (Python's
+ * `RowGroupIndexer`), unless a config's `rowGroupIndex.indexMinFooterBytes`
+ * says otherwise. A Worker parsing a footer builds an object graph ~10× its
+ * size. */
+export const DEFAULT_INDEX_MIN_FOOTER_BYTES = 1 << 20
+
+/** The invariant between write and serve config: everything a reader
+ * refuses unindexed (`maxFooterBytes`) was required to be indexed when
+ * written (`indexMinFooterBytes`). Python's `check_footer_thresholds`. */
+export function checkFooterThresholds(indexMinFooterBytes: number, maxFooterBytes: number | undefined): void {
+  if (maxFooterBytes !== undefined && indexMinFooterBytes > maxFooterBytes) {
+    throw new Error(
+      `indexMinFooterBytes (${indexMinFooterBytes}) > maxFooterBytes (${maxFooterBytes}): ` +
+      `footers between them would be neither indexed when written nor parsed when read`,
+    )
+  }
+}
+
+/** Reduce `file`'s footer to the fill for `key` (null when it can't be
+ * indexed; see `indexEntry`). */
+export async function rowGroupFill(key: string, file: IndexedFile, opts: RowGroupFillOptions = {}): Promise<RowGroupFill | null> {
+  const entry = indexEntry(file.metadata, opts.statsCols)
+  if (entry === null) return null
+  const limit = opts.fillChunkBytes ?? DEFAULT_FILL_CHUNK_BYTES
+  const rowGroups: string[] = []
+  let chunk: string[] = []
+  let bytes = 0
+  const flush = () => {
+    if (chunk.length === 0) return
+    rowGroups.push(`[${chunk.join(',')}]`)
+    chunk = []
+    bytes = 0
+  }
+  for (const g of entry.rowGroups) {
+    const json = JSON.stringify([g.rg, g.rowStart, g.numRows, g.stats, g.chunks])
+    if (bytes > 0 && bytes + json.length > limit) flush()
+    chunk.push(json)
+    bytes += json.length + 1
+  }
+  flush()
+  return {
+    key,
+    etag: file.etag,
+    size: file.size,
+    schema: entry.schemaJson,
+    fp: await fingerprint(entry.schemaJson),
+    nRgs: entry.rowGroups.length,
+    filledAt: (opts.now ?? Date.now)(),
+    rowGroups,
+  }
 }
 
 /** A `FileMetaData` over `rowGroups` (some of a shard's, in order), enough

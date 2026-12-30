@@ -1,0 +1,286 @@
+{
+  "key": "avail/1d/256d/2026-01-01.parquet",
+  "etag": "0123456789abcdef0123456789abcdef",
+  "now": 1767225600000,
+  "scope": "sc",
+  "schemaSql": [
+    "CREATE TABLE IF NOT EXISTS \"pyramid_rg_files\" (\n  scope TEXT NOT NULL,\n  key TEXT NOT NULL,\n  etag TEXT NOT NULL,\n  size INTEGER NOT NULL,\n  schema_fp TEXT NOT NULL,\n  n_rgs INTEGER NOT NULL,\n  filled_at INTEGER NOT NULL,\n  PRIMARY KEY (scope, key)\n) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS \"pyramid_rg_schemas\" (\n  fp TEXT NOT NULL PRIMARY KEY,\n  schema TEXT NOT NULL\n) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS \"pyramid_row_groups\" (\n  scope TEXT NOT NULL,\n  key TEXT NOT NULL,\n  rg INTEGER NOT NULL,\n  row_start INTEGER NOT NULL,\n  num_rows INTEGER NOT NULL,\n  stats TEXT NOT NULL,\n  chunks TEXT NOT NULL,\n  PRIMARY KEY (scope, key, rg)\n) WITHOUT ROWID"
+  ],
+  "cases": [
+    {
+      "name": "every column",
+      "opts": {},
+      "fill": {
+        "key": "avail/1d/256d/2026-01-01.parquet",
+        "etag": "0123456789abcdef0123456789abcdef",
+        "size": 7766,
+        "schema": "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":14},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"x\"},{\"type\":\"FLOAT\",\"repetition_type\":\"OPTIONAL\",\"name\":\"f\"},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"d\",\"converted_type\":\"DATE\",\"logical_type\":{\"type\":\"DATE\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"ts_us\",\"converted_type\":\"TIMESTAMP_MICROS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":false,\"unit\":\"MICROS\"}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"u\",\"converted_type\":\"UINT_32\",\"logical_type\":{\"type\":\"INTEGER\",\"bitWidth\":32,\"isSigned\":false}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"1\"},{\"type\":\"FIXED_LEN_BYTE_ARRAY\",\"type_length\":4,\"repetition_type\":\"OPTIONAL\",\"name\":\"dec\",\"converted_type\":\"DECIMAL\",\"scale\":2,\"precision\":9,\"logical_type\":{\"type\":\"DECIMAL\",\"scale\":2,\"precision\":9}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bom\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bin\"},{\"type\":\"BOOLEAN\",\"repetition_type\":\"OPTIONAL\",\"name\":\"flag\"},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"maybe\"}],\"codecs\":[\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}",
+        "fp": "08c753a1b779f131",
+        "nRgs": 3,
+        "filledAt": 1767225600000,
+        "rowGroups": [
+          "[[0,0,4,{\"1\":[0,3],\"dt\":[1767225600000,1767236400000],\"cell\":[\"89c25\",\"s:3617.07\"],\"n\":[-5,9007199254740994],\"x\":[1e-7,1e+21],\"f\":[-2.25,3.3999999521443642e+38],\"d\":[1767225600000,1767484800000],\"ts_us\":[0,0],\"u\":[0,4294967295],\"dec\":[0,3.0300000000000002],\"bom\":[\"a\",\"z\"],\"bin\":[\"a\",\"��\"],\"maybe\":[1,4]},[4,102,86,96,101,71,71,95,59,71,71,63,58,44,96]],[1,4,4,{\"1\":[4,7],\"dt\":[1767240000000,1767250800000],\"cell\":[\"89c24\",\"b\"],\"n\":[1,4],\"x\":[0,123456789.125],\"f\":[0.0010000000474974513,4],\"d\":[1767571200000,1767830400000],\"ts_us\":[0,0],\"u\":[7,10],\"dec\":[4.04,7.07],\"bom\":[\"d\",\"g\"],\"bin\":[\"d\",\"g\"]},[1088,101,76,96,101,71,71,97,59,71,71,57,57,44,29]],[2,8,4,{\"1\":[8,11],\"dt\":[1767254400000,1767265200000],\"cell\":[\"café\",\"z☃\"],\"n\":[-1152921504606847000,11],\"x\":[-2.5e-300,1.5e+300],\"f\":[5,8],\"d\":[1767916800000,1768176000000],\"ts_us\":[0,0],\"u\":[11,14],\"dec\":[8.08,11.11],\"bom\":[\"h\",\"k\"],\"bin\":[\"\\u0000\",\"k\"],\"maybe\":[9,12]},[2089,101,83,97,101,71,71,97,59,71,71,57,57,44,97]]]"
+        ]
+      },
+      "statements": [
+        {
+          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
+          "binds": [
+            "08c753a1b779f131",
+            "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":14},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"x\"},{\"type\":\"FLOAT\",\"repetition_type\":\"OPTIONAL\",\"name\":\"f\"},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"d\",\"converted_type\":\"DATE\",\"logical_type\":{\"type\":\"DATE\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"ts_us\",\"converted_type\":\"TIMESTAMP_MICROS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":false,\"unit\":\"MICROS\"}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"u\",\"converted_type\":\"UINT_32\",\"logical_type\":{\"type\":\"INTEGER\",\"bitWidth\":32,\"isSigned\":false}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"1\"},{\"type\":\"FIXED_LEN_BYTE_ARRAY\",\"type_length\":4,\"repetition_type\":\"OPTIONAL\",\"name\":\"dec\",\"converted_type\":\"DECIMAL\",\"scale\":2,\"precision\":9,\"logical_type\":{\"type\":\"DECIMAL\",\"scale\":2,\"precision\":9}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bom\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bin\"},{\"type\":\"BOOLEAN\",\"repetition_type\":\"OPTIONAL\",\"name\":\"flag\"},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"maybe\"}],\"codecs\":[\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[0,0,4,{\"1\":[0,3],\"dt\":[1767225600000,1767236400000],\"cell\":[\"89c25\",\"s:3617.07\"],\"n\":[-5,9007199254740994],\"x\":[1e-7,1e+21],\"f\":[-2.25,3.3999999521443642e+38],\"d\":[1767225600000,1767484800000],\"ts_us\":[0,0],\"u\":[0,4294967295],\"dec\":[0,3.0300000000000002],\"bom\":[\"a\",\"z\"],\"bin\":[\"a\",\"��\"],\"maybe\":[1,4]},[4,102,86,96,101,71,71,95,59,71,71,63,58,44,96]],[1,4,4,{\"1\":[4,7],\"dt\":[1767240000000,1767250800000],\"cell\":[\"89c24\",\"b\"],\"n\":[1,4],\"x\":[0,123456789.125],\"f\":[0.0010000000474974513,4],\"d\":[1767571200000,1767830400000],\"ts_us\":[0,0],\"u\":[7,10],\"dec\":[4.04,7.07],\"bom\":[\"d\",\"g\"],\"bin\":[\"d\",\"g\"]},[1088,101,76,96,101,71,71,97,59,71,71,57,57,44,29]],[2,8,4,{\"1\":[8,11],\"dt\":[1767254400000,1767265200000],\"cell\":[\"café\",\"z☃\"],\"n\":[-1152921504606847000,11],\"x\":[-2.5e-300,1.5e+300],\"f\":[5,8],\"d\":[1767916800000,1768176000000],\"ts_us\":[0,0],\"u\":[11,14],\"dec\":[8.08,11.11],\"bom\":[\"h\",\"k\"],\"bin\":[\"\\u0000\",\"k\"],\"maybe\":[9,12]},[2089,101,83,97,101,71,71,97,59,71,71,57,57,44,97]]]"
+          ]
+        },
+        {
+          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            7766,
+            "08c753a1b779f131",
+            3,
+            1767225600000
+          ]
+        }
+      ]
+    },
+    {
+      "name": "statsCols",
+      "opts": {
+        "statsCols": [
+          "dt",
+          "cell",
+          "1"
+        ]
+      },
+      "fill": {
+        "key": "avail/1d/256d/2026-01-01.parquet",
+        "etag": "0123456789abcdef0123456789abcdef",
+        "size": 7766,
+        "schema": "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":14},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"x\"},{\"type\":\"FLOAT\",\"repetition_type\":\"OPTIONAL\",\"name\":\"f\"},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"d\",\"converted_type\":\"DATE\",\"logical_type\":{\"type\":\"DATE\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"ts_us\",\"converted_type\":\"TIMESTAMP_MICROS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":false,\"unit\":\"MICROS\"}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"u\",\"converted_type\":\"UINT_32\",\"logical_type\":{\"type\":\"INTEGER\",\"bitWidth\":32,\"isSigned\":false}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"1\"},{\"type\":\"FIXED_LEN_BYTE_ARRAY\",\"type_length\":4,\"repetition_type\":\"OPTIONAL\",\"name\":\"dec\",\"converted_type\":\"DECIMAL\",\"scale\":2,\"precision\":9,\"logical_type\":{\"type\":\"DECIMAL\",\"scale\":2,\"precision\":9}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bom\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bin\"},{\"type\":\"BOOLEAN\",\"repetition_type\":\"OPTIONAL\",\"name\":\"flag\"},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"maybe\"}],\"codecs\":[\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}",
+        "fp": "08c753a1b779f131",
+        "nRgs": 3,
+        "filledAt": 1767225600000,
+        "rowGroups": [
+          "[[0,0,4,{\"1\":[0,3],\"dt\":[1767225600000,1767236400000],\"cell\":[\"89c25\",\"s:3617.07\"]},[4,102,86,96,101,71,71,95,59,71,71,63,58,44,96]],[1,4,4,{\"1\":[4,7],\"dt\":[1767240000000,1767250800000],\"cell\":[\"89c24\",\"b\"]},[1088,101,76,96,101,71,71,97,59,71,71,57,57,44,29]],[2,8,4,{\"1\":[8,11],\"dt\":[1767254400000,1767265200000],\"cell\":[\"café\",\"z☃\"]},[2089,101,83,97,101,71,71,97,59,71,71,57,57,44,97]]]"
+        ]
+      },
+      "statements": [
+        {
+          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
+          "binds": [
+            "08c753a1b779f131",
+            "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":14},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"x\"},{\"type\":\"FLOAT\",\"repetition_type\":\"OPTIONAL\",\"name\":\"f\"},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"d\",\"converted_type\":\"DATE\",\"logical_type\":{\"type\":\"DATE\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"ts_us\",\"converted_type\":\"TIMESTAMP_MICROS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":false,\"unit\":\"MICROS\"}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"u\",\"converted_type\":\"UINT_32\",\"logical_type\":{\"type\":\"INTEGER\",\"bitWidth\":32,\"isSigned\":false}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"1\"},{\"type\":\"FIXED_LEN_BYTE_ARRAY\",\"type_length\":4,\"repetition_type\":\"OPTIONAL\",\"name\":\"dec\",\"converted_type\":\"DECIMAL\",\"scale\":2,\"precision\":9,\"logical_type\":{\"type\":\"DECIMAL\",\"scale\":2,\"precision\":9}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bom\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bin\"},{\"type\":\"BOOLEAN\",\"repetition_type\":\"OPTIONAL\",\"name\":\"flag\"},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"maybe\"}],\"codecs\":[\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[0,0,4,{\"1\":[0,3],\"dt\":[1767225600000,1767236400000],\"cell\":[\"89c25\",\"s:3617.07\"]},[4,102,86,96,101,71,71,95,59,71,71,63,58,44,96]],[1,4,4,{\"1\":[4,7],\"dt\":[1767240000000,1767250800000],\"cell\":[\"89c24\",\"b\"]},[1088,101,76,96,101,71,71,97,59,71,71,57,57,44,29]],[2,8,4,{\"1\":[8,11],\"dt\":[1767254400000,1767265200000],\"cell\":[\"café\",\"z☃\"]},[2089,101,83,97,101,71,71,97,59,71,71,57,57,44,97]]]"
+          ]
+        },
+        {
+          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            7766,
+            "08c753a1b779f131",
+            3,
+            1767225600000
+          ]
+        }
+      ]
+    },
+    {
+      "name": "small fillChunkBytes",
+      "opts": {
+        "fillChunkBytes": 600
+      },
+      "fill": {
+        "key": "avail/1d/256d/2026-01-01.parquet",
+        "etag": "0123456789abcdef0123456789abcdef",
+        "size": 7766,
+        "schema": "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":14},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"x\"},{\"type\":\"FLOAT\",\"repetition_type\":\"OPTIONAL\",\"name\":\"f\"},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"d\",\"converted_type\":\"DATE\",\"logical_type\":{\"type\":\"DATE\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"ts_us\",\"converted_type\":\"TIMESTAMP_MICROS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":false,\"unit\":\"MICROS\"}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"u\",\"converted_type\":\"UINT_32\",\"logical_type\":{\"type\":\"INTEGER\",\"bitWidth\":32,\"isSigned\":false}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"1\"},{\"type\":\"FIXED_LEN_BYTE_ARRAY\",\"type_length\":4,\"repetition_type\":\"OPTIONAL\",\"name\":\"dec\",\"converted_type\":\"DECIMAL\",\"scale\":2,\"precision\":9,\"logical_type\":{\"type\":\"DECIMAL\",\"scale\":2,\"precision\":9}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bom\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bin\"},{\"type\":\"BOOLEAN\",\"repetition_type\":\"OPTIONAL\",\"name\":\"flag\"},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"maybe\"}],\"codecs\":[\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}",
+        "fp": "08c753a1b779f131",
+        "nRgs": 3,
+        "filledAt": 1767225600000,
+        "rowGroups": [
+          "[[0,0,4,{\"1\":[0,3],\"dt\":[1767225600000,1767236400000],\"cell\":[\"89c25\",\"s:3617.07\"],\"n\":[-5,9007199254740994],\"x\":[1e-7,1e+21],\"f\":[-2.25,3.3999999521443642e+38],\"d\":[1767225600000,1767484800000],\"ts_us\":[0,0],\"u\":[0,4294967295],\"dec\":[0,3.0300000000000002],\"bom\":[\"a\",\"z\"],\"bin\":[\"a\",\"��\"],\"maybe\":[1,4]},[4,102,86,96,101,71,71,95,59,71,71,63,58,44,96]]]",
+          "[[1,4,4,{\"1\":[4,7],\"dt\":[1767240000000,1767250800000],\"cell\":[\"89c24\",\"b\"],\"n\":[1,4],\"x\":[0,123456789.125],\"f\":[0.0010000000474974513,4],\"d\":[1767571200000,1767830400000],\"ts_us\":[0,0],\"u\":[7,10],\"dec\":[4.04,7.07],\"bom\":[\"d\",\"g\"],\"bin\":[\"d\",\"g\"]},[1088,101,76,96,101,71,71,97,59,71,71,57,57,44,29]]]",
+          "[[2,8,4,{\"1\":[8,11],\"dt\":[1767254400000,1767265200000],\"cell\":[\"café\",\"z☃\"],\"n\":[-1152921504606847000,11],\"x\":[-2.5e-300,1.5e+300],\"f\":[5,8],\"d\":[1767916800000,1768176000000],\"ts_us\":[0,0],\"u\":[11,14],\"dec\":[8.08,11.11],\"bom\":[\"h\",\"k\"],\"bin\":[\"\\u0000\",\"k\"],\"maybe\":[9,12]},[2089,101,83,97,101,71,71,97,59,71,71,57,57,44,97]]]"
+        ]
+      },
+      "statements": [
+        {
+          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
+          "binds": [
+            "08c753a1b779f131",
+            "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":14},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"x\"},{\"type\":\"FLOAT\",\"repetition_type\":\"OPTIONAL\",\"name\":\"f\"},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"d\",\"converted_type\":\"DATE\",\"logical_type\":{\"type\":\"DATE\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"ts_us\",\"converted_type\":\"TIMESTAMP_MICROS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":false,\"unit\":\"MICROS\"}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"u\",\"converted_type\":\"UINT_32\",\"logical_type\":{\"type\":\"INTEGER\",\"bitWidth\":32,\"isSigned\":false}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"1\"},{\"type\":\"FIXED_LEN_BYTE_ARRAY\",\"type_length\":4,\"repetition_type\":\"OPTIONAL\",\"name\":\"dec\",\"converted_type\":\"DECIMAL\",\"scale\":2,\"precision\":9,\"logical_type\":{\"type\":\"DECIMAL\",\"scale\":2,\"precision\":9}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bom\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bin\"},{\"type\":\"BOOLEAN\",\"repetition_type\":\"OPTIONAL\",\"name\":\"flag\"},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"maybe\"}],\"codecs\":[\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[0,0,4,{\"1\":[0,3],\"dt\":[1767225600000,1767236400000],\"cell\":[\"89c25\",\"s:3617.07\"],\"n\":[-5,9007199254740994],\"x\":[1e-7,1e+21],\"f\":[-2.25,3.3999999521443642e+38],\"d\":[1767225600000,1767484800000],\"ts_us\":[0,0],\"u\":[0,4294967295],\"dec\":[0,3.0300000000000002],\"bom\":[\"a\",\"z\"],\"bin\":[\"a\",\"��\"],\"maybe\":[1,4]},[4,102,86,96,101,71,71,95,59,71,71,63,58,44,96]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[1,4,4,{\"1\":[4,7],\"dt\":[1767240000000,1767250800000],\"cell\":[\"89c24\",\"b\"],\"n\":[1,4],\"x\":[0,123456789.125],\"f\":[0.0010000000474974513,4],\"d\":[1767571200000,1767830400000],\"ts_us\":[0,0],\"u\":[7,10],\"dec\":[4.04,7.07],\"bom\":[\"d\",\"g\"],\"bin\":[\"d\",\"g\"]},[1088,101,76,96,101,71,71,97,59,71,71,57,57,44,29]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[2,8,4,{\"1\":[8,11],\"dt\":[1767254400000,1767265200000],\"cell\":[\"café\",\"z☃\"],\"n\":[-1152921504606847000,11],\"x\":[-2.5e-300,1.5e+300],\"f\":[5,8],\"d\":[1767916800000,1768176000000],\"ts_us\":[0,0],\"u\":[11,14],\"dec\":[8.08,11.11],\"bom\":[\"h\",\"k\"],\"bin\":[\"\\u0000\",\"k\"],\"maybe\":[9,12]},[2089,101,83,97,101,71,71,97,59,71,71,57,57,44,97]]]"
+          ]
+        },
+        {
+          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            7766,
+            "08c753a1b779f131",
+            3,
+            1767225600000
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fillChunkBytes in UTF-16 units",
+      "opts": {
+        "fillChunkBytes": 621
+      },
+      "fill": {
+        "key": "avail/1d/256d/2026-01-01.parquet",
+        "etag": "0123456789abcdef0123456789abcdef",
+        "size": 7766,
+        "schema": "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":14},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"x\"},{\"type\":\"FLOAT\",\"repetition_type\":\"OPTIONAL\",\"name\":\"f\"},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"d\",\"converted_type\":\"DATE\",\"logical_type\":{\"type\":\"DATE\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"ts_us\",\"converted_type\":\"TIMESTAMP_MICROS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":false,\"unit\":\"MICROS\"}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"u\",\"converted_type\":\"UINT_32\",\"logical_type\":{\"type\":\"INTEGER\",\"bitWidth\":32,\"isSigned\":false}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"1\"},{\"type\":\"FIXED_LEN_BYTE_ARRAY\",\"type_length\":4,\"repetition_type\":\"OPTIONAL\",\"name\":\"dec\",\"converted_type\":\"DECIMAL\",\"scale\":2,\"precision\":9,\"logical_type\":{\"type\":\"DECIMAL\",\"scale\":2,\"precision\":9}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bom\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bin\"},{\"type\":\"BOOLEAN\",\"repetition_type\":\"OPTIONAL\",\"name\":\"flag\"},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"maybe\"}],\"codecs\":[\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}",
+        "fp": "08c753a1b779f131",
+        "nRgs": 3,
+        "filledAt": 1767225600000,
+        "rowGroups": [
+          "[[0,0,4,{\"1\":[0,3],\"dt\":[1767225600000,1767236400000],\"cell\":[\"89c25\",\"s:3617.07\"],\"n\":[-5,9007199254740994],\"x\":[1e-7,1e+21],\"f\":[-2.25,3.3999999521443642e+38],\"d\":[1767225600000,1767484800000],\"ts_us\":[0,0],\"u\":[0,4294967295],\"dec\":[0,3.0300000000000002],\"bom\":[\"a\",\"z\"],\"bin\":[\"a\",\"��\"],\"maybe\":[1,4]},[4,102,86,96,101,71,71,95,59,71,71,63,58,44,96]]]",
+          "[[1,4,4,{\"1\":[4,7],\"dt\":[1767240000000,1767250800000],\"cell\":[\"89c24\",\"b\"],\"n\":[1,4],\"x\":[0,123456789.125],\"f\":[0.0010000000474974513,4],\"d\":[1767571200000,1767830400000],\"ts_us\":[0,0],\"u\":[7,10],\"dec\":[4.04,7.07],\"bom\":[\"d\",\"g\"],\"bin\":[\"d\",\"g\"]},[1088,101,76,96,101,71,71,97,59,71,71,57,57,44,29]],[2,8,4,{\"1\":[8,11],\"dt\":[1767254400000,1767265200000],\"cell\":[\"café\",\"z☃\"],\"n\":[-1152921504606847000,11],\"x\":[-2.5e-300,1.5e+300],\"f\":[5,8],\"d\":[1767916800000,1768176000000],\"ts_us\":[0,0],\"u\":[11,14],\"dec\":[8.08,11.11],\"bom\":[\"h\",\"k\"],\"bin\":[\"\\u0000\",\"k\"],\"maybe\":[9,12]},[2089,101,83,97,101,71,71,97,59,71,71,57,57,44,97]]]"
+        ]
+      },
+      "statements": [
+        {
+          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
+          "binds": [
+            "08c753a1b779f131",
+            "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":14},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"x\"},{\"type\":\"FLOAT\",\"repetition_type\":\"OPTIONAL\",\"name\":\"f\"},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"d\",\"converted_type\":\"DATE\",\"logical_type\":{\"type\":\"DATE\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"ts_us\",\"converted_type\":\"TIMESTAMP_MICROS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":false,\"unit\":\"MICROS\"}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"u\",\"converted_type\":\"UINT_32\",\"logical_type\":{\"type\":\"INTEGER\",\"bitWidth\":32,\"isSigned\":false}},{\"type\":\"INT32\",\"repetition_type\":\"OPTIONAL\",\"name\":\"1\"},{\"type\":\"FIXED_LEN_BYTE_ARRAY\",\"type_length\":4,\"repetition_type\":\"OPTIONAL\",\"name\":\"dec\",\"converted_type\":\"DECIMAL\",\"scale\":2,\"precision\":9,\"logical_type\":{\"type\":\"DECIMAL\",\"scale\":2,\"precision\":9}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bom\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"bin\"},{\"type\":\"BOOLEAN\",\"repetition_type\":\"OPTIONAL\",\"name\":\"flag\"},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"maybe\"}],\"codecs\":[\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"UNCOMPRESSED\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[0,0,4,{\"1\":[0,3],\"dt\":[1767225600000,1767236400000],\"cell\":[\"89c25\",\"s:3617.07\"],\"n\":[-5,9007199254740994],\"x\":[1e-7,1e+21],\"f\":[-2.25,3.3999999521443642e+38],\"d\":[1767225600000,1767484800000],\"ts_us\":[0,0],\"u\":[0,4294967295],\"dec\":[0,3.0300000000000002],\"bom\":[\"a\",\"z\"],\"bin\":[\"a\",\"��\"],\"maybe\":[1,4]},[4,102,86,96,101,71,71,95,59,71,71,63,58,44,96]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[1,4,4,{\"1\":[4,7],\"dt\":[1767240000000,1767250800000],\"cell\":[\"89c24\",\"b\"],\"n\":[1,4],\"x\":[0,123456789.125],\"f\":[0.0010000000474974513,4],\"d\":[1767571200000,1767830400000],\"ts_us\":[0,0],\"u\":[7,10],\"dec\":[4.04,7.07],\"bom\":[\"d\",\"g\"],\"bin\":[\"d\",\"g\"]},[1088,101,76,96,101,71,71,97,59,71,71,57,57,44,29]],[2,8,4,{\"1\":[8,11],\"dt\":[1767254400000,1767265200000],\"cell\":[\"café\",\"z☃\"],\"n\":[-1152921504606847000,11],\"x\":[-2.5e-300,1.5e+300],\"f\":[5,8],\"d\":[1767916800000,1768176000000],\"ts_us\":[0,0],\"u\":[11,14],\"dec\":[8.08,11.11],\"bom\":[\"h\",\"k\"],\"bin\":[\"\\u0000\",\"k\"],\"maybe\":[9,12]},[2089,101,83,97,101,71,71,97,59,71,71,57,57,44,97]]]"
+          ]
+        },
+        {
+          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            7766,
+            "08c753a1b779f131",
+            3,
+            1767225600000
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -5,7 +5,7 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { parquetWriteBuffer } from 'hyparquet-writer'
-import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, type FetchOptions, type FetchSegment, type IndexedFile, type Storage, type Tier } from 'pyrmts'
+import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, rowGroupFill, type FetchOptions, type FetchSegment, type IndexedFile, type RowGroupIndex, type Storage, type Tier } from 'pyrmts'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import { D1ShardIndex } from './shard-index.js'
@@ -166,6 +166,18 @@ async function setup(bytes = shard()) {
 const rgsOf = (hit: IndexedFile): number[] =>
   hit.metadata.row_groups.map(g => Number(g.columns[2]!.meta_data!.statistics!.min_value) / 2500)
 
+// The footer path's `IndexedFile` for `KEY` (what it hands `fill`).
+async function indexedFile(storage: Storage): Promise<IndexedFile> {
+  let file: IndexedFile | undefined
+  const capture: RowGroupIndex = {
+    async lookup() { return new Map() },
+    async fill(_key, f) { file = f },
+    async drop() {},
+  }
+  await fetchShardData(storage, KEY, { rowGroupIndex: capture })
+  return file!
+}
+
 const count = (table: string): number =>
   (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n
 
@@ -207,11 +219,11 @@ describe('D1RowGroupIndex.schemaSql', () => {
 })
 
 describe('D1RowGroupIndex', () => {
-  test('a fill is one batch: delete, schema, row groups, files row', async () => {
+  test('a fill is one batch: deletes, schema, row groups, files row', async () => {
     const { inner, index, batches } = await setup()
     await fetchShardData(inner, KEY, { rowGroupIndex: index })
     const etag = (await inner.head(KEY))!.etag
-    expect(batches).toEqual([4])
+    expect(batches).toEqual([5])
     expect(db.prepare('SELECT scope, key, etag, size, n_rgs, filled_at FROM pyramid_rg_files').all()).toEqual([
       { scope: '', key: KEY, etag, size: (await inner.head(KEY))!.size, n_rgs: 4, filled_at: 1234 },
     ])
@@ -246,7 +258,7 @@ describe('D1RowGroupIndex', () => {
     db.exec('DELETE FROM pyramid_row_groups; DELETE FROM pyramid_rg_files')
     const { d1: d1b, batches } = sqliteD1(db)
     await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1b, { fillChunkBytes: 1 }) })
-    expect(batches).toEqual([2 + 4 + 1])
+    expect(batches).toEqual([3 + 4 + 1])
     expect(db.prepare('SELECT * FROM pyramid_row_groups ORDER BY rg').all()).toEqual(rows)
   })
 
@@ -283,6 +295,41 @@ describe('D1RowGroupIndex', () => {
     expect(calls.head).toBe(0)
     expect(calls.ranges).toEqual(calls.ranges.map(() => etag))
     expect(calls.ranges.length).toBeGreaterThan(0)
+  })
+
+  test('put writes a precomputed fill, as fill does', async () => {
+    const { inner, d1, index } = await setup()
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    const tables = ['pyramid_rg_files', 'pyramid_rg_schemas', 'pyramid_row_groups']
+    const dump = () => tables.map(t => db.prepare(`SELECT * FROM ${t}`).all())
+    const filled = dump()
+    db.exec('DELETE FROM pyramid_rg_files; DELETE FROM pyramid_rg_schemas; DELETE FROM pyramid_row_groups')
+    const file = await indexedFile(inner)
+    const fill = (await rowGroupFill(KEY, file, { now: () => 1234 }))!
+    await new D1RowGroupIndex(d1).put(fill)
+    expect(dump()).toEqual(filled)
+  })
+
+  test('put refuses a fill whose fp isn\'t its schema\'s', async () => {
+    const { inner, d1, batches } = await setup()
+    const file = await indexedFile(inner)
+    const fill = (await rowGroupFill(KEY, file))!
+    const err = await new D1RowGroupIndex(d1).put({ ...fill, fp: '0000000000000000' }).catch(e => e)
+    expect([err.message, batches]).toEqual([`D1RowGroupIndex.put: ${KEY}: fp 0000000000000000 isn't the schema's fingerprint`, []])
+  })
+
+  test('the statements, run one at a time, never leave a files row without all its row groups', async () => {
+    const { inner, d1, index } = await setup()
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })   // an earlier fill
+    const file = await indexedFile(inner)
+    const fill = (await rowGroupFill(KEY, { ...file, etag: 'e2' }, { fillChunkBytes: 1 }))!
+    const stmts = new D1RowGroupIndex(d1).fillStatements(fill)
+    const states: [number, number][] = []
+    for (const { sql, binds } of stmts) {
+      db.prepare(sql).run(...binds as Bind[])
+      states.push([count('pyramid_rg_files'), count('pyramid_row_groups')])
+    }
+    expect(states).toEqual([[0, 4], [0, 0], [0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [1, 4]])
   })
 
   test('a rewritten shard conflicts, falls back, and refills with the new etag', async () => {

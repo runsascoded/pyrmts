@@ -384,13 +384,18 @@ def reconcile_registrations(
     existing: set[str],
     shard_index: ShardIndex,
     pyramid_name: str,
+    storage=None,
 ) -> int:
     """Re-register expected shards that exist on storage but are absent
     from the registry (`shard_index.existing_keys()`). A write-then-die
     strands an unregistered object forever: storage-driven discovery
     sees the key and never re-fills, while registry-gated serving never
     sees the shard. Best-effort — a registry outage must not block the
-    fill. Returns the stranded count (0 on registry-read failure)."""
+    fill. Returns the stranded count (0 on registry-read failure).
+
+    When `storage` is an `IndexingStorage`, each shard is indexed (from its
+    footer) before it is registered; one that fails to index is left
+    unregistered, for the next tick."""
     existing_keys = getattr(shard_index, 'existing_keys', None)
     if existing_keys is None:
         return 0
@@ -403,10 +408,19 @@ def reconcile_registrations(
         e for shards in expected_by_tier.values() for e in shards
         if e.key in existing and e.key not in registered
     ]
+    index_stored = getattr(storage, 'index_stored', None)
+    registered_now = 0
     for e in stranded:
+        if index_stored is not None:
+            try:
+                index_stored(e.key)
+            except Exception as ex:
+                err(f'  reconcile: indexing {e.key} failed ({ex}); not registering it this tick')
+                continue
         _register(shard_index, pyramid_name, e)
-    if stranded:
-        err(f'  reconcile: re-registered {len(stranded)} present-but-unregistered shards')
+        registered_now += 1
+    if registered_now:
+        err(f'  reconcile: re-registered {registered_now} present-but-unregistered shards')
     return len(stranded)
 
 
@@ -489,7 +503,7 @@ def run_extension_fill(
             pyramid, (genesis, now), stale_before=stale_before,
             invalidations=invs or None, registry_records=registry_records)
         if reconcile and shard_index is not None and not dry_run and not hashed:
-            reconcile_registrations(expected_by_tier, existing, shard_index, pyramid_name)
+            reconcile_registrations(expected_by_tier, existing, shard_index, pyramid_name, pyramid.storage)
     ext_gaps = []
     n_not_ready = 0
     for g in gaps:

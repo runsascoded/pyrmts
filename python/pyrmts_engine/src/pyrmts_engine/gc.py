@@ -121,6 +121,10 @@ def adopt_unregistered(
             if parse_key(template, o.key)['hash'][:width] != md5[:width]:
                 err(f"  adopt: {o.key} content does not hash to its key; skipped")
                 continue
+            # Through an `IndexingStorage`, index it before registering it.
+            index_written = getattr(pyramid.storage, 'index_written', None)
+            if index_written is not None:
+                index_written(o.key, blob)
             rec = ShardRecord(
                 pyramid=pyramid_name, tier=e.tier, shard_dur=e.shard_dur,
                 period_start_ms=int(e.period_start.timestamp() * 1000),

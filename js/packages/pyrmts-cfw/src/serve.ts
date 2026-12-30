@@ -12,6 +12,7 @@
 // them lazily on each request, or precompute and pass the map directly.
 
 import {
+  FooterTooLarge,
   planQuery,
   planQueryFromIndex,
   stitch,
@@ -72,6 +73,11 @@ export interface ServeOptions {
   waitUntil?: (promise: Promise<unknown>) => void
   // Add `access-control-allow-origin: *` to responses.
   cors?: boolean
+  // `Retry-After` seconds on the 503 a request gets when a shard's footer is
+  // over the backend's `maxFooterBytes` and the shard isn't in the row-group
+  // index (`FooterTooLarge`; the index's `onError` sees it as
+  // `'footer-too-large'`). Default 60.
+  footerRetryAfterSeconds?: number
 }
 
 export async function serveQuery(opts: ServeOptions): Promise<Response> {
@@ -160,6 +166,13 @@ export async function serveQuery(opts: ServeOptions): Promise<Response> {
       },
     }
   } catch (err) {
+    if (err instanceof FooterTooLarge) {
+      // Not the request's fault: a shard that should have been indexed when
+      // it was written wasn't. Retryable once a backfill indexes it.
+      const res = errorResponse(503, err.message, cors)
+      res.headers.set('retry-after', String(opts.footerRetryAfterSeconds ?? 60))
+      return res
+    }
     const msg = err instanceof Error ? err.message : String(err)
     return errorResponse(400, msg, cors)
   }

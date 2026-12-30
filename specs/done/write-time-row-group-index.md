@@ -76,3 +76,33 @@ Owner decision (2026-12-30): large footers must be indexed at construction time,
 - The Lambda (`ctbk/pyramid_cascade/lambda_exec.py`) and the Batch engine images pass a proxy sink.
 - api: set `maxFooterBytes`, map `FooterTooLarge` to 503 + a health alert; delete `fetch_guard.ts`'s slot and its 150 ms poll.
 - Keep `rgi backfill` for migrations.
+
+## Implementation (final state)
+
+Implemented in pyrmts; ctbk adoption pending (below). Where it differs from the requirements above:
+
+- **The Python twin decodes footer bytes, not pyarrow's `FileMetaData`.** The fill must equal what a Worker builds from hyparquet's view of the footer, and pyarrow's view differs (codec names, deprecated stats fields, logical-type spelling). So `pyrmts.row_group_index` decodes the footer's Thrift as hyparquet does (`parquetMetadata`, `convertMetadata`: BOM-stripping `TextDecoder`, truncating bigint division for µs/ns timestamps, decimals, float16, unsigned ints, invalid dates), and serializes JSON as `JSON.stringify` does (number layout, integer-like keys first, split lengths in UTF-16 units). Decoding bytes also covers shards found on storage (reconcile, adopt, backfills), which read only the footer (`get_range`). Decoding an 8k-row-group, 7.7 MB footer takes ~1.1 s; TS and Python fills of it are equal.
+- **One wire format: `RowGroupFill`** (`rowGroupFill` in `pyrmts`, `row_group_fill` in Python): `{key, etag, size, schema, fp, nRgs, filledAt, rowGroups}`. `D1RowGroupIndex.fill` is now `rowGroupFill` → `put(fill)`; a proxy that receives a fill calls `put(fill)`, which checks `fp` against the schema. `fillStatements(fill)` / Python `fill_statements(fill, scope=…)` give the SQL.
+- **Batch order**: the files row is deleted first and written last. A D1 REST batch isn't documented as a transaction, so a batch that runs partway leaves the key a miss (footer path), never a files row over partial row groups.
+- **Hooks are at the storage layer.** `IndexingStorage(storage, RowGroupIndexer(sink, …))` indexes every parquet `put` / `put_if_match` whose footer the policy wants, before returning, so before the caller registers it. That covers the engine, consolidation and the Lambda tick, which all write through `pyramid.storage`. Paths that register without putting index explicitly: `put_shard`'s content-addressed "already there" case (`index_written`), gc's `adopt_unregistered` (`index_written`), and `reconcile_registrations` (`index_stored`; a shard that fails to index stays unregistered until the next tick). Backfills: `index_keys(storage, keys)`.
+- **`should_index(key, footer_bytes)`**, not `(key, metadata)`. `indexMinRowGroups` isn't implemented (footer bytes is the predictor, as noted above).
+- **Etags**: `put` / `put_if_match` now return the stored object's etag (S3/R2: the put response's, unquoted; Mem/Fs: MD5). pyrmts writers use single-part puts, so the etag is the MD5 the R2 binding reports.
+- **Shared SQL**: `golden.json` holds `schemaSql`, and both packages' tests assert their DDL equals it. The packages ship separately (JS dist branch, Python subdirectory installs), so neither reads a shared file at runtime.
+- **Config**: an optional `rowGroupIndex` block (`indexMinFooterBytes`, default 1 MiB; `maxFooterBytes`; `statsCols`; `fillChunkBytes`), parsed by both YAML parsers, which check the invariant. `fixtures/row-group-index/config-cases.json` holds both parsers to the same accepted blocks and error messages. Split configs use `checkFooterThresholds` / `check_footer_thresholds`.
+- **Engine CLI**: `pyrmts-engine --rgi-sink <d1://db[/scope] | module:attr | none>` (env `PYRMTS_RGI_SINK`). The writing commands (`build`, `canonicalize`, `adopt`) wrap storage in `IndexingStorage` when the config has a `rowGroupIndex` block, and refuse to run without a sink (`none` opts out explicitly).
+- **Serve**: `maxFooterBytes` on `FetchOptions` (so on `fetchShardData` and `parquetBackend` defaults). The tail read is reused for the parse, so a footer within the tail costs no extra read. The cap applies to every cold footer parse: misses, fallbacks, and index outages. `serveQuery` maps `FooterTooLarge` to a 503 with `retry-after` (`footerRetryAfterSeconds`, default 60). `fillFromStorage` is uncapped.
+
+### Tests
+
+- `js/packages/pyrmts-cfw/src/row-group-index.golden.test.ts` builds `fixtures/row-group-index/golden.json` from `fixture.parquet` (`make_fixture.py`: 3 row groups; SNAPPY and uncompressed, since hyparquet decodes ZSTD only with an extra decompressor; dictionary strings, ms/µs timestamps, date32, int64 past 2^53, float32/64 edge values, decimal, uint32, a BOM string, binary, bool, an all-null row group; a numeric column name). It covers 4 cases, including a `fillChunkBytes` that only UTF-16 counting packs. Lookups over tables built from the golden statements must select the same row groups as TS-filled tables, and serve the same rows. `python/pyrmts/tests/test_row_group_index.py` asserts the Python fill, the statements and the DDL equal the golden.
+- `python/pyrmts_engine/tests/test_row_group_index_writes.py`: the engine build and an extension-fill tick (written and reconciled shards) index each shard before registering it, with matching etag and size.
+- `maxFooterBytes` (`row-group-index.test.ts`) asserts the exact reads: over the cap, only the tail.
+
+### ctbk adoption
+
+As above, with the names as built:
+
+- `rgi_put` proxy op: `D1RowGroupIndex.put(fill)` on the posted `RowGroupFill` (one `db.batch`).
+- Lambda (`_build_context`) and Batch: wrap storage in `IndexingStorage(storage, RowGroupIndexer(PostRowGroupIndexSink(post), stats_cols=…, should_index=…))`. For Batch, set `PYRMTS_RGI_SINK=<module:attr>` to a zero-arg factory returning that sink, and add the `rowGroupIndex` block to the config.
+- api: `maxFooterBytes` from the config's `rowGroupIndex`; alert on `onError` phase `'footer-too-large'`; delete `fetch_guard.ts`'s slot.
+- The api cron registers Lambda-written shards. Those are indexed at the put, before the cron can see them, so the cron needs no change.

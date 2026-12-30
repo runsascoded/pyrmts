@@ -38,6 +38,17 @@ from .keys import (
     validate_key_template,
 )
 from .monoids import Monoid, Row, get_monoid, state_columns
+from .row_group_index import (
+    D1RowGroupIndexSink,
+    IndexingStorage,
+    MemRowGroupIndexSink,
+    PostRowGroupIndexSink,
+    RowGroupIndexer,
+    RowGroupIndexSink,
+    check_footer_thresholds,
+    footer_length,
+    row_group_fill,
+)
 from .storage import EtagConflict, FsStorage, MemStorage, S3Storage, storage_from_cfg
 from .types import (
     Axis,
@@ -74,6 +85,8 @@ __all__ = [
     'validate_key_template', 'content_hash', 'hash_width', 'put_shard', 'put_shard_slot', 'slot_values', 'listed_slots', 'legacy_template', 'slot_of_any', 'ShardWrite', 'KeyResolver', 'TemplateResolver',
     'Monoid', 'Row', 'get_monoid', 'state_columns',
     'EtagConflict', 'FsStorage', 'MemStorage', 'S3Storage', 'storage_from_cfg',
+    'D1RowGroupIndexSink', 'IndexingStorage', 'MemRowGroupIndexSink', 'PostRowGroupIndexSink',
+    'RowGroupIndexer', 'RowGroupIndexSink', 'check_footer_thresholds', 'footer_length', 'row_group_fill',
     'write_tier_parquet', 'read_layout', 'ShardLayout',
     'PyramidConfig', 'merge_lambda_shards', 'parse_pyramid_yaml',
     'pyramid_from_config',

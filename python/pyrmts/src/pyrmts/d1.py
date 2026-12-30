@@ -38,12 +38,46 @@ def d1_query(
 ) -> list[dict]:
     """Run one statement; return its result rows. Raises on any error
     (HTTP or D1-level) — callers treat registration as must-succeed."""
+    results = _post_query(
+        {'sql': sql, 'params': params or []},
+        database_id=database_id, account_id=account_id, api_token=api_token, timeout=timeout,
+    )
+    return results[0].get('results', []) if results else []
+
+
+def d1_batch(
+    statements: list[tuple[str, list]],
+    *,
+    database_id: str | None = None,
+    account_id: str | None = None,
+    api_token: str | None = None,
+    timeout: float = 60,
+) -> list[list[dict]]:
+    """Run `(sql, params)` statements in one request (the query endpoint's
+    `batch` body); return each one's result rows. Raises on any error. The
+    API doesn't document a REST batch as a transaction, so callers order
+    statements to be safe if one runs without the rest (as
+    `pyrmts.row_group_index.fill_statements` does)."""
+    results = _post_query(
+        {'batch': [{'sql': sql, 'params': params} for sql, params in statements]},
+        database_id=database_id, account_id=account_id, api_token=api_token, timeout=timeout,
+    )
+    return [r.get('results', []) for r in results]
+
+
+def _post_query(
+    body: dict,
+    *,
+    database_id: str | None,
+    account_id: str | None,
+    api_token: str | None,
+    timeout: float,
+) -> list[dict]:
     acct = account_id or os.environ['CLOUDFLARE_ACCOUNT_ID']
     token = api_token or os.environ['CLOUDFLARE_API_TOKEN']
     db = database_id or os.environ['D1_DATABASE_ID']
     url = f'https://api.cloudflare.com/client/v4/accounts/{acct}/d1/database/{db}/query'
-    body = json.dumps({'sql': sql, 'params': params or []}).encode()
-    req = urllib.request.Request(url, data=body, headers={
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={
         'Authorization': f'Bearer {token}',
         'Content-Type': 'application/json',
     })
@@ -55,7 +89,10 @@ def d1_query(
     if not payload.get('success'):
         raise RuntimeError(f'D1 query failed: {json.dumps(payload.get("errors"))[:300]}')
     results = payload['result']
-    return results[0].get('results', []) if results else []
+    failed = [r for r in results if r.get('success') is False]
+    if failed:
+        raise RuntimeError(f'D1 query failed: {json.dumps(failed[0].get("error") or failed[0])[:300]}')
+    return results
 
 
 def register_shard(

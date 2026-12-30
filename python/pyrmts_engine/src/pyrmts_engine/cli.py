@@ -9,9 +9,17 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
-from click import Choice, argument, group, option
+from click import Choice, argument, get_current_context, group, option, pass_context
 
-from pyrmts import FsStorage, S3Storage, parse_pyramid_yaml, pyramid_from_config
+from pyrmts import (
+    D1RowGroupIndexSink,
+    FsStorage,
+    IndexingStorage,
+    RowGroupIndexer,
+    S3Storage,
+    parse_pyramid_yaml,
+    pyramid_from_config,
+)
 # Safe at module scope: `batch` defers its boto3 import to `_clients()`, so
 # this costs nothing for consumers without the `[batch]` extra.
 from .batch import PREFIX
@@ -45,8 +53,48 @@ def _read_config(config_path: str) -> str:
     return Path(config_path).read_text()
 
 
-def _load_pyramid(config_path: str, fs_root: str | None):
+def _open_rgi_sink(spec: str):
+    """A row-group index sink: `d1://<database-id>[/<scope>]` (D1 REST, env
+    `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`), or `module:attr`, a
+    zero-arg factory returning a sink (e.g. one posting to a consumer's
+    registry proxy)."""
+    if spec.startswith('d1://'):
+        database_id, _, scope = spec[len('d1://'):].partition('/')
+        return D1RowGroupIndexSink(database_id=database_id or None, scope=scope)
+    mod_name, _, attr = spec.partition(':')
+    if not mod_name or not attr:
+        raise SystemExit(f"invalid --rgi-sink {spec!r} (want d1://<database-id>[/<scope>], module:attr, or none)")
+    from importlib import import_module
+    return getattr(import_module(mod_name), attr)()
+
+
+def _load_pyramid(config_path: str, fs_root: str | None, *, writes: bool = False):
+    """`writes`: the command writes shards. Then, when the config has a
+    `rowGroupIndex` block, the storage indexes what is written (through the
+    `--rgi-sink`), and a missing sink is an error: shards over
+    `indexMinFooterBytes` would otherwise land unindexed, and serving
+    refuses those over `maxFooterBytes`."""
     cfg = parse_pyramid_yaml(_read_config(config_path))
+    storage = _config_storage(cfg, fs_root)
+    rgi = cfg.row_group_index
+    sink_spec = (get_current_context().find_root().obj or {}).get('rgi_sink')
+    if writes and rgi is not None:
+        if sink_spec is None:
+            raise SystemExit(
+                f"{config_path} has a `rowGroupIndex` block: pass --rgi-sink (or env PYRMTS_RGI_SINK) "
+                f"so written shards are indexed, or `--rgi-sink none` to write without indexing"
+            )
+        if sink_spec != 'none':
+            storage = IndexingStorage(storage, RowGroupIndexer(
+                _open_rgi_sink(sink_spec),
+                stats_cols=rgi.statsCols,
+                index_min_footer_bytes=rgi.indexMinFooterBytes,
+                **({} if rgi.fillChunkBytes is None else {'fill_chunk_bytes': rgi.fillChunkBytes}),
+            ))
+    return pyramid_from_config(cfg, storage)
+
+
+def _config_storage(cfg, fs_root: str | None):
     if fs_root is not None:
         storage = FsStorage(fs_root)
     else:
@@ -60,7 +108,7 @@ def _load_pyramid(config_path: str, fs_root: str | None):
             bucket=cfg.storage['bucket'],
             prefix=cfg.storage.get('prefix', ''),
         )
-    return pyramid_from_config(cfg, storage)
+    return storage
 
 
 def _load_id_map(pyramid, map_override: str | None) -> dict[str, str]:
@@ -110,8 +158,11 @@ def _parse_filters(filters: tuple[str, ...]) -> dict[str, str]:
 
 
 @group()
-def cli() -> None:
+@option('-X', '--rgi-sink', envvar='PYRMTS_RGI_SINK', help="Row-group index sink for the shards a command writes, when the config has a `rowGroupIndex` block: d1://<database-id>[/<scope>] (D1 REST), module:attr (zero-arg sink factory, e.g. a registry-proxy sink), or `none` (write unindexed). Env: PYRMTS_RGI_SINK")
+@pass_context
+def cli(ctx, rgi_sink: str | None) -> None:
     """Fused long-form pyramid build engine."""
+    ctx.obj = {'rgi_sink': rgi_sink}
 
 
 @cli.command()
@@ -185,7 +236,7 @@ def canonicalize(
     a fixed map). The rewrite keeps each shard's build layout (sort + row-group
     size, from its footer stamp) unless `-s` / `-g` override it."""
     from pyrmts import canonicalize_shards
-    pyramid = _load_pyramid(config, fs_root)
+    pyramid = _load_pyramid(config, fs_root, writes=True)
     ir = pyramid.identity_rollup
     if ir is not None:
         col, canonical_prefix = ir.col, ir.canonicalPrefix
@@ -267,7 +318,7 @@ def adopt(manifest: str, pyramid_name: str, fs_root: str | None, range_: str, co
     listed blob whose bytes hash to its key. Content-hashed keyTemplates only."""
     from .gc import adopt_unregistered
 
-    pyramid = _load_pyramid(config, fs_root)
+    pyramid = _load_pyramid(config, fs_root, writes=True)
     registry = _open_registry(manifest, pyramid_name)
     adopted = adopt_unregistered(pyramid, registry, pyramid_name, _parse_range(range_))
     for rec in adopted:
@@ -330,7 +381,7 @@ def build(
 ) -> None:
     """Build CONFIG's pyramid from its materialized base rung (or a
     `--source`-provided raw-ingest Source)."""
-    pyramid = _load_pyramid(config, fs_root)
+    pyramid = _load_pyramid(config, fs_root, writes=True)
     filter_ = _parse_filters(filters)
     if source_spec is not None:
         if source_tier is not None or source_shard is not None:

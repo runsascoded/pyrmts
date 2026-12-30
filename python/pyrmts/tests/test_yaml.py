@@ -1,6 +1,9 @@
 """Tests for `parse_pyramid_yaml` — unified-shard-ladder model."""
 from __future__ import annotations
 
+import json
+from dataclasses import asdict
+from pathlib import Path
 from textwrap import dedent
 
 import pytest
@@ -511,3 +514,34 @@ def test_identity_rollup_requires_map():
         "parse_pyramid_yaml: identityRollup.map must be a non-empty string "
         "(the declared id-map input)"
     )
+
+
+# `rowGroupIndex`: cases shared with `yaml.test.ts`, so both parsers accept
+# and refuse the same blocks, with the same messages.
+RGI_CASES = json.loads((Path(__file__).parents[3] / 'fixtures' / 'row-group-index' / 'config-cases.json').read_text())['cases']
+
+
+def _rgi_yaml(block) -> str:
+    return dedent("""
+        storage: { type: fs, root: /tmp, key: 'p/{tier}/{period}.parquet' }
+        dims: [{ name: cell, type: string }]
+        metrics: [{ name: n, monoid: count }]
+        tiers:
+          - { name: d, bin: 1d, shards: [1y] }
+    """).strip() + f'\nrowGroupIndex: {json.dumps(block)}\n'
+
+
+@pytest.mark.parametrize('case', RGI_CASES, ids=[c['name'] for c in RGI_CASES])
+def test_row_group_index_block(case):
+    if 'error' in case:
+        with pytest.raises(ValueError) as exc:
+            parse_pyramid_yaml(_rgi_yaml(case['block']))
+        assert str(exc.value) == case['error']
+    else:
+        rgi = parse_pyramid_yaml(_rgi_yaml(case['block'])).row_group_index
+        parsed = {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(rgi).items() if v is not None}
+        assert parsed == case['parsed']
+
+
+def test_row_group_index_block_is_optional():
+    assert parse_pyramid_yaml(_rgi_yaml(None)).row_group_index is None

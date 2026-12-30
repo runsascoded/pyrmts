@@ -125,6 +125,55 @@ def test_build_with_source_factory(tmp_path: Path):
     assert empty.height == 0
 
 
+# `--rgi-sink` factory the tests below point the CLI at.
+RGI_FILLS: dict[str, dict] = {}
+
+
+def rgi_sink_factory():
+    from pyrmts import MemRowGroupIndexSink
+    return MemRowGroupIndexSink(RGI_FILLS)
+
+
+RGI_BLOCK = """\
+rowGroupIndex:
+  indexMinFooterBytes: 0
+  maxFooterBytes: 1048576
+  statsCols: [dt, cell]
+"""
+
+
+def test_build_with_a_row_group_index_block_needs_a_sink(tmp_path: Path):
+    config, data = _setup(tmp_path)
+    config.write_text(CONFIG_YAML + RGI_BLOCK)
+    args = ['build', '-n', 'rgi', '-r', RANGE, '-R', str(data), '-d', '6h', str(config)]
+    result = CliRunner().invoke(cli, args)
+    # `SystemExit(message)`: the interpreter prints it to stderr, exit 1.
+    assert (result.exit_code, str(result.exception)) == (1, (
+        f"{config} has a `rowGroupIndex` block: pass --rgi-sink (or env PYRMTS_RGI_SINK) "
+        f"so written shards are indexed, or `--rgi-sink none` to write without indexing"
+    ))
+    assert sorted(p.relative_to(data).as_posix() for p in data.rglob('*.parquet') if not p.match('q/6h/*')) == []
+
+    RGI_FILLS.clear()
+    result = CliRunner().invoke(cli, ['--rgi-sink', 'test_cli:rgi_sink_factory', *args])
+    assert result.exit_code == 0, result.output
+    written = sorted(p.relative_to(data).as_posix() for p in data.rglob('pyr/*/*/*.parquet') if p.parent.name != '6h' or p.parent.parent.name != 'q')
+    assert sorted(RGI_FILLS) == written
+    assert len(written) == 11
+    fill = RGI_FILLS['pyr/d/4d/2026-01-03.parquet']
+    blob = (data / 'pyr/d/4d/2026-01-03.parquet').read_bytes()
+    from hashlib import md5
+    assert (fill['etag'], fill['size'], sorted(json.loads(fill['rowGroups'][0])[0][3])) == (
+        md5(blob).hexdigest(), len(blob), ['cell', 'dt'],
+    )
+
+    # `none`: written unindexed, deliberately; also read from the env.
+    RGI_FILLS.clear()
+    result = CliRunner().invoke(cli, args, env={'PYRMTS_RGI_SINK': 'none'})
+    assert result.exit_code == 0, result.output
+    assert RGI_FILLS == {}
+
+
 def test_build_fill(tmp_path: Path):
     """-f/--fill: delete one shard from a fully-built pyramid; fill
     rebuilds exactly it, walking only its window."""

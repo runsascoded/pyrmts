@@ -1,5 +1,5 @@
 import { parquetWriteBuffer } from 'hyparquet-writer'
-import { ManifestShardIndex, memRowGroupIndex, memStorage, parquetBackend, type FetchOptions, type Pyramid } from 'pyrmts'
+import { fillFromStorage, FooterTooLarge, ManifestShardIndex, memRowGroupIndex, memStorage, parquetBackend, type FetchOptions, type Pyramid, type RowGroupIndexPhase } from 'pyrmts'
 import { describe, expect, test } from 'vitest'
 import { serveQuery } from './serve.js'
 
@@ -112,6 +112,26 @@ describe('serveQuery', () => {
     const warm = await (await serveQuery({ pyramid, request: new Request(url), waitUntil })).json() as ResponseBody
     expect(warm.records).toEqual(cold.records)
     expect(pending.length).toBe(1)
+  })
+
+  test('an unindexed footer over maxFooterBytes is a 503 with Retry-After, reported to the index', async () => {
+    const errors: [RowGroupIndexPhase, string, string[]][] = []
+    const index = memRowGroupIndex({ onError: (e, phase, keys) => errors.push([phase, (e as Error).name, [...keys]]) })
+    const pyramid = buildPyramid({ rowGroupIndex: index, maxFooterBytes: 100 })
+    const key = 'awair-17617/h1/2026-01.parquet'
+    const h1 = awairH1Parquet()
+    const footerBytes = new DataView(h1.buffer, h1.byteOffset, h1.byteLength).getUint32(h1.byteLength - 8, true)
+    const url = 'https://serve.example/?from=2026-01-01T00:00:00Z&to=2026-01-01T03:00:00Z&bin_budget=100&device_id=17617'
+    const res = await serveQuery({ pyramid, request: new Request(url), footerRetryAfterSeconds: 30 })
+    expect([res.status, res.headers.get('retry-after'), await res.json()]).toEqual([
+      503, '30', { error: `${key}: footer is ${footerBytes} bytes, over maxFooterBytes (100), and isn't in the row-group index` },
+    ])
+    expect(errors).toEqual([['footer-too-large', FooterTooLarge.name, [key]]])
+    // Indexed out of band, the same request is served.
+    const data = new Map([[key, h1]])
+    expect(await fillFromStorage(index, memStorage(data), key)).toBe(true)
+    const ok = await serveQuery({ pyramid, request: new Request(url) })
+    expect(ok.status).toBe(200)
   })
 
   test('happy path returns records + plan metadata', async () => {

@@ -211,6 +211,69 @@ Provision with `D1RowGroupIndex.schemaSql()`; backfill with
 cron when shard keys are content-addressed. See
 [`specs/done/d1-row-group-index.md`](../../../specs/done/d1-row-group-index.md).
 
+#### Large footers: indexed when written, refused when served
+
+A Worker parsing a footer builds an object graph ~10× its size, so a few
+concurrent multi-MB footers can exhaust a 128 MB isolate. Large footers are
+therefore indexed when their shards are written, and serving refuses to parse
+one that isn't:
+
+| setting | side | meaning |
+|---|---|---|
+| `indexMinFooterBytes` | write (Python) | a shard whose footer is at least this long is indexed before it is registered (default 1 MiB) |
+| `maxFooterBytes` | serve (TS) | an unindexed footer longer than this throws `FooterTooLarge` instead of being parsed (default: no cap) |
+| `statsCols` | both | columns whose min/max the index stores |
+| `fillChunkBytes` | both | max length of each bound JSON value in a fill (D1 caps values at 2 MB) |
+
+**Invariant: `indexMinFooterBytes ≤ maxFooterBytes`.** Then every footer
+serving refuses was required to be indexed when written. Declare both in the
+pyramid config's optional `rowGroupIndex` block, and both YAML parsers check
+the invariant:
+
+```yaml
+rowGroupIndex:
+  indexMinFooterBytes: 1048576
+  maxFooterBytes: 2097152
+  statsCols: [dt, s2_cell]
+```
+
+If write and serve config live apart (e.g. a Python writer and a TS Worker
+with separate settings), check them with `checkFooterThresholds` (TS) or
+`check_footer_thresholds` (Python).
+
+Serve: pass `maxFooterBytes` to `fetchShardData` / `parquetBackend`. The cold
+path reads the 64 KiB tail either way, and the footer length is in its last 8
+bytes, so the check costs no extra round trip. `pyrmts-cfw`'s `serveQuery`
+maps `FooterTooLarge` to a 503 with `Retry-After` (`footerRetryAfterSeconds`,
+default 60), and reports it to the index's `onError` as phase
+`'footer-too-large'`, for alerting. Footers within the cap parse as before,
+concurrently.
+
+Write: wrap the writer's storage in Python's `IndexingStorage`. Every put of
+a parquet object whose footer is over the threshold (or that `should_index`
+picks) builds the same fill `D1RowGroupIndex` would, and sends it to a sink:
+
+```python
+from pyrmts import IndexingStorage, PostRowGroupIndexSink, RowGroupIndexer
+
+indexer = RowGroupIndexer(
+    PostRowGroupIndexSink(post),  # or D1RowGroupIndexSink(database_id), MemRowGroupIndexSink()
+    stats_cols=['dt', 's2_cell'],
+    index_min_footer_bytes=1 << 20,
+    should_index=lambda key, footer_bytes: '/1d/' in key,  # optional: smaller, hot, stable tiles
+)
+pyramid = pyramid_from_config(cfg, IndexingStorage(storage, indexer))
+```
+
+The fill is structured data (`RowGroupFill`); a proxy that receives one
+writes it with `D1RowGroupIndex.put(fill)`. The `put_shard` protocol, gc's
+adoption and the extension fill's reconciliation all index before they
+register. `pyrmts-engine` does this for its writing commands with
+`--rgi-sink` (or env `PYRMTS_RGI_SINK`), and requires it when the config has
+a `rowGroupIndex` block. The Python and TS fills are held to the same golden
+tables (`fixtures/row-group-index/golden.json`). See
+[`specs/done/write-time-row-group-index.md`](../../../specs/done/write-time-row-group-index.md).
+
 ## API surface
 
 ### Types

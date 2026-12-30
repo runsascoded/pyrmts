@@ -9,7 +9,7 @@
 
 import { parquetMetadataAsync, parquetReadObjects, type AsyncBuffer, type FileMetaData } from 'hyparquet'
 import type { IndexedFile, RowGroupIndex, RowGroupIndexPhase } from './row-group-index.js'
-import { EtagConflict, type ColumnFilter, type FetchOptionsBase, type FetchSegment, type Row, type Storage, type StorageBackend } from './types.js'
+import { EtagConflict, FooterTooLarge, type ColumnFilter, type FetchOptionsBase, type FetchSegment, type Row, type Storage, type StorageBackend } from './types.js'
 
 // Parquet-backend-specific options. Extends the shared `FetchOptionsBase`
 // (binCol / range / filters / tolerate404) with parquet-only knobs.
@@ -42,6 +42,17 @@ export interface FetchOptions extends FetchOptionsBase {
   // then refills the index (through `waitUntil` when given). See
   // ../../../../specs/done/d1-row-group-index.md.
   rowGroupIndex?: RowGroupIndex
+  // Refuse to parse a footer longer than this many bytes (the parquet footer
+  // length field: the Thrift metadata, without the 8-byte trailer): throw
+  // `FooterTooLarge` instead, and report it to `rowGroupIndex.onError` as
+  // `'footer-too-large'`. Applies wherever a read would parse a footer, i.e.
+  // a key that missed the index (or whose index read failed) and
+  // `metadataCache`. The check uses the tail the footer read starts with
+  // (`initialFetchSize`), so it costs no extra round trip, and a refused
+  // footer is never decoded. Footers within the cap parse as before.
+  // Large footers are meant to be indexed when shards are written (keep the
+  // writer's `indexMinFooterBytes` ≤ this). `fillFromStorage` ignores it.
+  maxFooterBytes?: number
 }
 
 /** A cached decoded footer plus what validates it. */
@@ -202,7 +213,10 @@ async function coldRead(
     ? asyncBufferFromStorageTraced(storage, key, head.size, opts.trace, phaseRef, head.etag)
     : asyncBufferFromStorage(storage, key, head.size, head.etag)
   const initialFetchSize = opts?.initialFetchSize ?? DEFAULT_INITIAL_FETCH_SIZE
-  const metadata = await parquetMetadataAsync(file, { initialFetchSize })
+  const metadata = await parquetMetadataAsync(
+    opts?.maxFooterBytes === undefined ? file : await capFooter(file, key, initialFetchSize, opts.maxFooterBytes, opts.rowGroupIndex),
+    { initialFetchSize },
+  )
   const cache = opts?.metadataCache
   if (cache !== undefined && head.etag !== undefined) {
     cache.set(key, { etag: head.etag, size: head.size, metadata })
@@ -217,6 +231,39 @@ async function coldRead(
   await filling
   return rows
 }
+
+// Read the tail `parquetMetadataAsync` would read first, and throw
+// `FooterTooLarge` if the footer length in its last 8 bytes is over `max`.
+// Otherwise return `file` with that tail prefetched, so the metadata read
+// doesn't fetch it again. A tail that isn't a parquet trailer is left to
+// `parquetMetadataAsync` to reject.
+async function capFooter(
+  file: AsyncBuffer,
+  key: string,
+  initialFetchSize: number,
+  max: number,
+  index: RowGroupIndex | undefined,
+): Promise<AsyncBuffer> {
+  const size = file.byteLength
+  const start = Math.max(0, size - initialFetchSize)
+  const tail = await file.slice(start, size)
+  if (tail.byteLength >= 8) {
+    const view = new DataView(tail)
+    const footerBytes = view.getUint32(tail.byteLength - 8, true)
+    if (view.getUint32(tail.byteLength - 4, true) === PAR1 && footerBytes > max) {
+      const e = new FooterTooLarge(key, footerBytes, max)
+      if (index !== undefined) reportIndexError(index, e, 'footer-too-large', [key])
+      throw e
+    }
+  }
+  return {
+    byteLength: size,
+    slice: (s, e = size) => s >= start && e <= size ? tail.slice(s - start, e - start) : file.slice(s, e),
+  }
+}
+
+// "PAR1", little-endian.
+const PAR1 = 0x31524150
 
 // Read a shard whose footer is already decoded: data ranges only, each with
 // `If-Match: etag` so a rewrite since the footer was cached fails loudly.

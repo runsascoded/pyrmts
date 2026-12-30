@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { memStorage } from './storage.js'
 import { parsePyramidYaml, pyramidFromConfig } from './yaml.js'
@@ -386,5 +387,32 @@ identityRollup: { col: cell, map: m.json }
 `)
     const pyramid = pyramidFromConfig(cfg, memStorage())
     expect(pyramid.identityRollup).toEqual({ col: 'cell', map: 'm.json', canonicalPrefix: 'c:' })
+  })
+})
+
+// Shared with Python's `test_yaml.py`, so both parsers accept and refuse
+// the same blocks, with the same messages.
+describe('parsePyramidYaml: rowGroupIndex block', () => {
+  const { cases } = JSON.parse(readFileSync(
+    new URL('../../../../fixtures/row-group-index/config-cases.json', import.meta.url), 'utf8',
+  )) as { cases: { name: string; block: unknown; parsed?: object; error?: string }[] }
+  const rgiYaml = (block: unknown) => `
+storage: { type: fs, root: /tmp, key: 'p/{tier}/{period}.parquet' }
+dims: [{ name: cell, type: string }]
+metrics: [{ name: n, monoid: count }]
+tiers:
+  - { name: d, bin: 1d, shards: [1y] }
+rowGroupIndex: ${JSON.stringify(block)}
+`
+  test.each(cases)('$name', ({ block, parsed, error }) => {
+    if (error !== undefined) {
+      expect(() => parsePyramidYaml(rgiYaml(block))).toThrow(new Error(error))
+    } else {
+      expect(parsePyramidYaml(rgiYaml(block)).rowGroupIndex).toEqual(parsed)
+    }
+  })
+
+  test('is optional', () => {
+    expect(parsePyramidYaml(rgiYaml(null)).rowGroupIndex).toBe(undefined)
   })
 })

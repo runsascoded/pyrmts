@@ -16,7 +16,7 @@ import {
   type RowGroupIndexPhase,
 } from './row-group-index.js'
 import { memStorage } from './storage.js'
-import { EtagConflict, type ColumnFilter, type FetchSegment, type Storage, type Tier } from './types.js'
+import { EtagConflict, FooterTooLarge, type ColumnFilter, type FetchSegment, type Storage, type Tier } from './types.js'
 
 const ms = (iso: string): number => new Date(iso).getTime()
 const BASE = ms('2026-01-01T00:00:00Z')
@@ -286,6 +286,52 @@ describe('fetchShardData with a rowGroupIndex', () => {
     const index = memRowGroupIndex({ shouldFill: (_key, md) => md.row_groups.length > 4 })
     await fetchShardData(storage, KEY, { rowGroupIndex: index })
     expect([...index.entries.keys()]).toEqual([])
+  })
+})
+
+describe('maxFooterBytes', () => {
+  // The parquet footer length field, from the last 8 bytes.
+  const footerBytes = (bytes: Uint8Array): number =>
+    new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(bytes.byteLength - 8, true)
+  const bytes = shard()
+  const n = footerBytes(bytes)
+
+  test('an unindexed footer over the cap throws FooterTooLarge after reading only the tail', async () => {
+    const { storage, calls, etag, index, errors } = await setup(bytes)
+    // A tail shorter than the footer: refusing it must not fetch the rest.
+    const err = await fetchShardData(storage, KEY, { rowGroupIndex: index, maxFooterBytes: n - 1, initialFetchSize: 256 }).catch(e => e)
+    expect(err).toBeInstanceOf(FooterTooLarge)
+    expect([err.key, err.footerBytes, err.maxFooterBytes]).toEqual([KEY, n, n - 1])
+    expect(n).toBeGreaterThan(256)
+    expect(calls.ranges).toEqual([{ start: bytes.byteLength - 256, end: bytes.byteLength, ifMatch: etag }])
+    expect(errors).toEqual([['footer-too-large', FooterTooLarge.name, [KEY]]])
+    expect([...index.entries.keys()]).toEqual([])
+  })
+
+  test('a footer at the cap parses, with the same reads as without a cap', async () => {
+    const { storage, calls, index, errors } = await setup(bytes)
+    const uncapped = await fetchShardData(storage, KEY, QUERIES[1]![1])
+    const reads = calls.ranges.splice(0)
+    const capped = await fetchShardData(storage, KEY, { ...QUERIES[1]![1], rowGroupIndex: index, maxFooterBytes: n })
+    expect(capped).toEqual(uncapped)
+    expect(calls.ranges).toEqual(reads)
+    expect([...index.entries.keys()]).toEqual([KEY])
+    expect(errors).toEqual([])
+  })
+
+  test('the tail is read once when the footer is longer than it', async () => {
+    const { storage, calls } = await setup(bytes)
+    await fetchShardData(storage, KEY, { maxFooterBytes: n, initialFetchSize: 256 })
+    const size = bytes.byteLength
+    expect(calls.ranges.slice(0, 2).map(r => [r.start, r.end])).toEqual([[size - 256, size], [size - n - 8, size - 256]])
+  })
+
+  test('an indexed key is served under any cap', async () => {
+    const { inner, storage, index, errors } = await setup(bytes)
+    expect(await fillFromStorage(index, inner, KEY)).toBe(true)
+    const rows = await fetchShardData(storage, KEY, { ...QUERIES[4]![1], rowGroupIndex: index, maxFooterBytes: 1 })
+    expect(rows).toEqual(await fetchShardData(inner, KEY, QUERIES[4]![1]))
+    expect(errors).toEqual([])
   })
 })
 

@@ -28,21 +28,29 @@ class MemStorage:
     def head(self, key: str) -> dict | None:
         b = self._data.get(key)
         if b is None: return None
-        return {'size': len(b)}
+        return {'size': len(b), 'etag': _md5(b)}
 
     def get(self, key: str) -> bytes | None:
         return self._data.get(key)
+
+    def get_range(self, key: str, start: int, end: int) -> bytes | None:
+        """Bytes `[start, end)` of `key` (None if absent)."""
+        b = self._data.get(key)
+        return None if b is None else b[start:end]
 
     def get_with_etag(self, key: str) -> tuple[bytes | None, str | None]:
         b = self._data.get(key)
         if b is None: return None, None
         return b, _md5(b)
 
-    def put(self, key: str, data: bytes) -> None:
+    def put(self, key: str, data: bytes) -> str:
+        """Returns the new object's etag (its MD5, as S3/R2 report a
+        single-part put's)."""
         self._data[key] = data
         self._mtimes[key] = self.clock()
+        return _md5(data)
 
-    def put_if_match(self, key: str, data: bytes, etag: str | None) -> None:
+    def put_if_match(self, key: str, data: bytes, etag: str | None) -> str:
         """Conditional put: `etag` from `get_with_etag` (None = create-only,
         the If-None-Match:* case). Raises `EtagConflict` on mismatch."""
         cur = self._data.get(key)
@@ -51,7 +59,7 @@ class MemStorage:
                 raise EtagConflict(f"put_if_match: {key} already exists")
         elif cur is None or _md5(cur) != etag:
             raise EtagConflict(f"put_if_match: {key} changed since read")
-        self.put(key, data)
+        return self.put(key, data)
 
     def delete(self, key: str) -> None:
         self._data.pop(key, None)
@@ -85,17 +93,27 @@ class FsStorage:
         if not p.exists(): return None
         return p.read_bytes()
 
-    def put(self, key: str, data: bytes) -> None:
+    def get_range(self, key: str, start: int, end: int) -> bytes | None:
+        """Bytes `[start, end)` of `key` (None if absent)."""
+        p = self._path(key)
+        if not p.exists(): return None
+        with open(p, 'rb') as f:
+            f.seek(start)
+            return f.read(max(0, end - start))
+
+    def put(self, key: str, data: bytes) -> str:
+        """Returns the new object's etag (its MD5)."""
         p = self._path(key)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
+        return _md5(data)
 
     def get_with_etag(self, key: str) -> tuple[bytes | None, str | None]:
         b = self.get(key)
         if b is None: return None, None
         return b, _md5(b)
 
-    def put_if_match(self, key: str, data: bytes, etag: str | None) -> None:
+    def put_if_match(self, key: str, data: bytes, etag: str | None) -> str:
         """Best-effort conditional put (compare-then-write, not atomic —
         local filesystems have no CAS primitive; fine for the
         single-writer-per-host cases FsStorage serves)."""
@@ -105,7 +123,7 @@ class FsStorage:
                 raise EtagConflict(f"put_if_match: {key} already exists")
         elif cur is None or _md5(cur) != etag:
             raise EtagConflict(f"put_if_match: {key} changed since read")
-        self.put(key, data)
+        return self.put(key, data)
 
     def delete(self, key: str) -> None:
         p = self._path(key)
@@ -195,16 +213,33 @@ class S3Storage:
             raise
         return r['Body'].read(), r.get('ETag')
 
-    def put(self, key: str, data: bytes) -> None:
-        self._client.put_object(Bucket=self.bucket, Key=self._key(key), Body=data)
+    def get_range(self, key: str, start: int, end: int) -> bytes | None:
+        """Bytes `[start, end)` of `key` (None if absent)."""
+        if end <= start:
+            return b''
+        try:
+            r = self._client.get_object(Bucket=self.bucket, Key=self._key(key), Range=f'bytes={start}-{end - 1}')
+        except self._client.exceptions.NoSuchKey:
+            return None
+        except self._client.exceptions.ClientError as e:
+            if e.response['Error']['Code'] in ('404', 'NoSuchKey'):
+                return None
+            raise
+        return r['Body'].read()
 
-    def put_if_match(self, key: str, data: bytes, etag: str | None) -> None:
+    def put(self, key: str, data: bytes) -> str | None:
+        """Returns the new object's etag, unquoted (a single-part put's is
+        the MD5; R2's Worker binding reports it the same way)."""
+        r = self._client.put_object(Bucket=self.bucket, Key=self._key(key), Body=data)
+        return (r.get('ETag') or '').strip('"') or None
+
+    def put_if_match(self, key: str, data: bytes, etag: str | None) -> str | None:
         """Conditional put (CAS): `IfMatch` the etag from `get_with_etag`,
         or `IfNoneMatch: *` when `etag` is None (create-only). Both S3 and
         R2 support conditional writes; raises `EtagConflict` on 412/409."""
         kwargs = {'IfNoneMatch': '*'} if etag is None else {'IfMatch': etag}
         try:
-            self._client.put_object(
+            r = self._client.put_object(
                 Bucket=self.bucket, Key=self._key(key), Body=data, **kwargs,
             )
         except self._client.exceptions.ClientError as e:
@@ -212,6 +247,7 @@ class S3Storage:
             if code in ('PreconditionFailed', 'ConditionalRequestConflict', '412', '409'):
                 raise EtagConflict(f"put_if_match: {key}: {code}") from e
             raise
+        return (r.get('ETag') or '').strip('"') or None
 
     def delete(self, key: str) -> None:
         self._client.delete_object(Bucket=self.bucket, Key=self._key(key))

@@ -4,6 +4,7 @@
 constructs a `Pyramid` via `pyramid_from_config`."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -11,6 +12,7 @@ import yaml as _yaml
 
 from .axis import nominal_delta_ms, parse_duration
 from .keys import validate_key_template
+from .row_group_index import DEFAULT_INDEX_MIN_FOOTER_BYTES, check_footer_thresholds
 from .types import (
     Axis,
     Dim,
@@ -32,6 +34,17 @@ _VALID_MONOIDS: set[str] = {
 }
 
 
+@dataclass(frozen=True)
+class RowGroupIndexConfig:
+    """The optional `rowGroupIndex` block: write- and serve-time thresholds
+    for the D1 row-group index, kept in one place so their invariant
+    (`indexMinFooterBytes ≤ maxFooterBytes`) is checked when parsed."""
+    indexMinFooterBytes: int = DEFAULT_INDEX_MIN_FOOTER_BYTES
+    maxFooterBytes: int | None = None
+    statsCols: tuple[str, ...] | None = None
+    fillChunkBytes: int | None = None
+
+
 @dataclass
 class PyramidConfig:
     storage: dict[str, Any]
@@ -43,6 +56,7 @@ class PyramidConfig:
     axis: Axis = 'time'
     geo: GeoSpec | None = None
     identity_rollup: IdentityRollup | None = None
+    row_group_index: RowGroupIndexConfig | None = None
 
 
 def parse_pyramid_yaml(text: str) -> PyramidConfig:
@@ -77,6 +91,8 @@ def parse_pyramid_yaml(text: str) -> PyramidConfig:
         cfg.geo = _parse_geo(raw['geo'])
     if 'identityRollup' in raw and raw['identityRollup'] is not None:
         cfg.identity_rollup = _parse_identity_rollup(raw['identityRollup'], cfg.geo)
+    if 'rowGroupIndex' in raw and raw['rowGroupIndex'] is not None:
+        cfg.row_group_index = _parse_row_group_index(raw['rowGroupIndex'])
     validate_shard_placeholder(cfg.keyTemplate, cfg.tiers)
     validate_key_template(cfg.keyTemplate)
     return cfg
@@ -414,3 +430,41 @@ def _parse_identity_rollup(raw: Any, geo: GeoSpec | None) -> IdentityRollup:
     if not isinstance(canonical_prefix, str) or not canonical_prefix:
         raise ValueError("parse_pyramid_yaml: identityRollup.canonicalPrefix must be a non-empty string")
     return IdentityRollup(col=col, map=map_, canonicalPrefix=canonical_prefix)
+
+
+def _json(v: Any) -> str:
+    return json.dumps(v, separators=(',', ':'), ensure_ascii=False)
+
+
+def _parse_row_group_index(raw: Any) -> RowGroupIndexConfig:
+    """Mirrors `parseRowGroupIndex` in `yaml.ts`, error messages included
+    (`fixtures/row-group-index/config-cases.json` holds both to them)."""
+    if not isinstance(raw, dict):
+        raise ValueError("parsePyramidYaml: `rowGroupIndex` must be a mapping")
+    unknown = sorted(set(raw) - {'indexMinFooterBytes', 'maxFooterBytes', 'statsCols', 'fillChunkBytes'})
+    if unknown:
+        raise ValueError(f"parsePyramidYaml: rowGroupIndex: unknown keys {_json(unknown)}")
+
+    def size(name: str, lo: int) -> int | None:
+        v = raw.get(name)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < lo):
+            raise ValueError(f"parsePyramidYaml: rowGroupIndex.{name} must be an int ≥ {lo} (got {_json(v)})")
+        return v
+
+    index_min = size('indexMinFooterBytes', 0)
+    max_footer = size('maxFooterBytes', 0)
+    fill_chunk = size('fillChunkBytes', 1)
+    stats_cols = raw.get('statsCols')
+    if stats_cols is not None and (not isinstance(stats_cols, list) or not all(isinstance(c, str) for c in stats_cols)):
+        raise ValueError("parsePyramidYaml: rowGroupIndex.statsCols must be a list of column names")
+    cfg = RowGroupIndexConfig(
+        indexMinFooterBytes=DEFAULT_INDEX_MIN_FOOTER_BYTES if index_min is None else index_min,
+        maxFooterBytes=max_footer,
+        statsCols=None if stats_cols is None else tuple(stats_cols),
+        fillChunkBytes=fill_chunk,
+    )
+    try:
+        check_footer_thresholds(cfg.indexMinFooterBytes, cfg.maxFooterBytes)
+    except ValueError as e:
+        raise ValueError(f"parsePyramidYaml: rowGroupIndex: {e}") from None
+    return cfg

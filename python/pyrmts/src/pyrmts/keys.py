@@ -245,7 +245,9 @@ def put_shard(storage, template: str, values: Mapping[str, str | int], payload: 
     """The write protocol every shard writer uses. Hashed template: derive the
     key from the payload's md5, `put` only if absent (rebuilds are idempotent
     for free), never overwrite — registering the returned key is the caller's
-    (atomic) swap. Hashless template: put in place, as before."""
+    (atomic) swap. Hashless template: put in place, as before. Through an
+    `IndexingStorage`, the shard is in the row-group index when this returns
+    (whether it was put or found)."""
     md5 = content_hash(payload)
     if template_has_hash(template):
         key = substitute_key(template, {**values, HASH: md5})
@@ -260,6 +262,11 @@ def put_shard(storage, template: str, values: Mapping[str, str | int], payload: 
                     f"put_shard: {key!r} exists with md5 {etag} but the payload's md5 is {md5}: "
                     f"a {{hash:N}} prefix collision — widen N"
                 )
+            # The same bytes, maybe written before the storage indexed
+            # writes: index them as a put would (`IndexingStorage`).
+            index_written = getattr(storage, 'index_written', None)
+            if index_written is not None:
+                index_written(key, payload, etag or None)
             return ShardWrite(key=key, md5=md5, n_bytes=len(payload), put=False)
         storage.put(key, payload)
         return ShardWrite(key=key, md5=md5, n_bytes=len(payload), put=True)

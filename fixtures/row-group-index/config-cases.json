@@ -1,0 +1,113 @@
+{
+  "cases": [
+    {
+      "name": "defaults",
+      "block": {},
+      "parsed": {
+        "indexMinFooterBytes": 1048576
+      }
+    },
+    {
+      "name": "all keys",
+      "block": {
+        "indexMinFooterBytes": 1048576,
+        "maxFooterBytes": 2097152,
+        "statsCols": [
+          "dt",
+          "s2_cell"
+        ],
+        "fillChunkBytes": 524288
+      },
+      "parsed": {
+        "indexMinFooterBytes": 1048576,
+        "maxFooterBytes": 2097152,
+        "statsCols": [
+          "dt",
+          "s2_cell"
+        ],
+        "fillChunkBytes": 524288
+      }
+    },
+    {
+      "name": "equal thresholds",
+      "block": {
+        "indexMinFooterBytes": 4096,
+        "maxFooterBytes": 4096
+      },
+      "parsed": {
+        "indexMinFooterBytes": 4096,
+        "maxFooterBytes": 4096
+      }
+    },
+    {
+      "name": "index everything",
+      "block": {
+        "indexMinFooterBytes": 0,
+        "maxFooterBytes": 0
+      },
+      "parsed": {
+        "indexMinFooterBytes": 0,
+        "maxFooterBytes": 0
+      }
+    },
+    {
+      "name": "cap under the default write threshold",
+      "block": {
+        "maxFooterBytes": 65536
+      },
+      "error": "parsePyramidYaml: rowGroupIndex: indexMinFooterBytes (1048576) > maxFooterBytes (65536): footers between them would be neither indexed when written nor parsed when read"
+    },
+    {
+      "name": "cap under the write threshold",
+      "block": {
+        "indexMinFooterBytes": 8192,
+        "maxFooterBytes": 4096
+      },
+      "error": "parsePyramidYaml: rowGroupIndex: indexMinFooterBytes (8192) > maxFooterBytes (4096): footers between them would be neither indexed when written nor parsed when read"
+    },
+    {
+      "name": "unknown key",
+      "block": {
+        "maxFooterBytes": 2097152,
+        "minRowGroups": 100,
+        "indexMin": 1
+      },
+      "error": "parsePyramidYaml: rowGroupIndex: unknown keys [\"indexMin\",\"minRowGroups\"]"
+    },
+    {
+      "name": "size as a string",
+      "block": {
+        "maxFooterBytes": "2MiB"
+      },
+      "error": "parsePyramidYaml: rowGroupIndex.maxFooterBytes must be an int ≥ 0 (got \"2MiB\")"
+    },
+    {
+      "name": "fractional size",
+      "block": {
+        "indexMinFooterBytes": 1.5
+      },
+      "error": "parsePyramidYaml: rowGroupIndex.indexMinFooterBytes must be an int ≥ 0 (got 1.5)"
+    },
+    {
+      "name": "zero fillChunkBytes",
+      "block": {
+        "fillChunkBytes": 0
+      },
+      "error": "parsePyramidYaml: rowGroupIndex.fillChunkBytes must be an int ≥ 1 (got 0)"
+    },
+    {
+      "name": "statsCols not a list",
+      "block": {
+        "statsCols": "dt"
+      },
+      "error": "parsePyramidYaml: rowGroupIndex.statsCols must be a list of column names"
+    },
+    {
+      "name": "not a mapping",
+      "block": [
+        1
+      ],
+      "error": "parsePyramidYaml: `rowGroupIndex` must be a mapping"
+    }
+  ]
+}

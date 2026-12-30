@@ -26,7 +26,7 @@ export type {
   TimeUnit,
 } from './types.js'
 
-export { EtagConflict, NotSupported, PlanLimitError } from './types.js'
+export { EtagConflict, FooterTooLarge, NotSupported, PlanLimitError } from './types.js'
 export type { PlanLimits } from './types.js'
 
 export type {
@@ -82,9 +82,13 @@ export type { CachedMetadata, FetchOptions, FetchTrace, MetadataCache } from './
 export {
   chunkRanges,
   compactChunks,
+  checkFooterThresholds,
+  DEFAULT_FILL_CHUNK_BYTES,
+  DEFAULT_INDEX_MIN_FOOTER_BYTES,
   fingerprint,
   indexEntry,
   memRowGroupIndex,
+  rowGroupFill,
   schemaJson,
   syntheticMetadata,
 } from './row-group-index.js'
@@ -96,6 +100,8 @@ export type {
   IndexedRowGroup,
   MemRowGroupIndexOptions,
   RowGroupIndex,
+  RowGroupFill,
+  RowGroupFillOptions,
   RowGroupIndexPhase,
   RowGroupQuery,
   StatValue,
@@ -164,7 +170,7 @@ export { httpStorage, memStorage } from './storage.js'
 export type { HttpStorageOptions } from './storage.js'
 
 export { parsePyramidYaml, pyramidFromConfig } from './yaml.js'
-export type { PyramidConfig } from './yaml.js'
+export type { PyramidConfig, RowGroupIndexConfig } from './yaml.js'
 
 export {
   SCAN_COL,

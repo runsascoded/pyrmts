@@ -56,6 +56,7 @@ ctbk's inventory is inflated: its GC has been off since 2026-07-28, so `avail-v6
 - `serve.test.ts`: the smoothing lead-in case above (red before, green after).
 - `pyrmts-geo` `planner.test.ts`: `planGeoQueryFromIndex` equals `planGeoQueryFromInventory` over all rows, listing only the output tier when it covers the window; bad geo input throws before any listing.
 - Python `test_d1.py` / `test_d1_cli.py`: the index DDL, `verify` calls, and a deployment missing only the tier index.
+- ctbk, on real data (its commit `9f6f3186`): `planGeoQueryFromIndex` equals `planGeoQueryFromInventory` over the whole prod `avail-v6` snapshot (90,425 rows, 2026-12-30) in all 84 cases it tried: station and bbox covers, windows of 1 d to 2 y ending now or two weeks ahead, budgets 300 / 1124 / 6431, `tiersPerRound` 1 and 12. At most 4k rows listed. `pyramid_watermarks` holds no `avail-v6` rows, so the bound there is the ladder's alone; equality held anyway.
 
 ## Acceptance criteria
 
@@ -63,5 +64,5 @@ ctbk's inventory is inflated: its GC has been off since 2026-07-28, so `avail-v6
 - [x] A planner test pins that a pre-genesis 1-year window on an inventory like ctbk's `avail-v6` (every rung kept) lists only the tiers and periods the plan reads, and yields the same plan as listing everything.
 - [x] `EXPLAIN QUERY PLAN` for the new query shows the index seek on both bounds.
 - [x] Release a dist that ctbk can pin: `1e65849` (from `41b9ce1`, CI green); ctbk messaged with the adoption steps.
-- [ ] ctbk: apply the `pyramid_shards_tier_period` DDL (`pyrmts-ops d1 schema`) to `ctbk-gbfs`, then switch `avail_geo.ts` and `rides_v1.ts` to `planGeoQueryFromIndex`.
+- [ ] ctbk: apply the `pyramid_shards_tier_period` DDL (`pyrmts-ops d1 schema`) to `ctbk-gbfs`, then switch to `planGeoQueryFromIndex`. As of 2026-12-30: `/api/avail-v3` switched (`tiersPerRound: 12`, ctbk `9f6f3186`, not deployed); the DDL waits for `avail-v6`'s min-cover GC to drain (90k → ~360 rows); `rides_v1.ts` stays on the windowed listing (no `watermarks`, not over budget).
 - [ ] ctbk measures `X-D1-Rows-Read` on a cold 1-year `/api/avail-v3` request for one station (`?_cb=` busts the edge cache). Before: 90,393; target: under 2k with today's inventory.

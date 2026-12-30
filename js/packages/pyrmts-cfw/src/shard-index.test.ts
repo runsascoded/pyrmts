@@ -258,6 +258,7 @@ describe('D1ShardIndex.schemaSql', () => {
       '  PRIMARY KEY (pyramid, tier, shard_dur, period_start)\n' +
       ') WITHOUT ROWID',
       'CREATE INDEX IF NOT EXISTS "pyramid_shards_period" ON "pyramid_shards" (pyramid, period_end)',
+      'CREATE INDEX IF NOT EXISTS "pyramid_shards_tier_period" ON "pyramid_shards" (pyramid, tier, period_end)',
     ])
   })
 
@@ -274,9 +275,10 @@ describe('D1ShardIndex.schemaSql', () => {
     })
     expect(stmts[0]).toContain('"t1_watermarks"')
     expect(stmts[1]).toContain('"t1_shards"')
-    expect(stmts[2]).toBe(
+    expect(stmts.slice(2)).toEqual([
       'CREATE INDEX IF NOT EXISTS "t1_shards_period" ON "t1_shards" (pyramid, period_end)',
-    )
+      'CREATE INDEX IF NOT EXISTS "t1_shards_tier_period" ON "t1_shards" (pyramid, tier, period_end)',
+    ])
   })
 
   test('quotes identifiers with embedded double-quotes', () => {
@@ -328,18 +330,21 @@ function mockD1WithStore(): { db: D1Like } {
       if (sql.startsWith('SELECT tier, shard_dur, period_start, period_end, key')) {
         // Order of binds follows the WHERE clauses emitted by
         // `D1ShardIndex.listShards`: pyramid, then optional tier, then
-        // optional (period_end > from, period_start < to). Detect from SQL
-        // substrings to stay in step with the real impl.
+        // optional (period_end > from, period_end < to + maxPeriodMs,
+        // period_start < to). Detect from SQL substrings to stay in step
+        // with the real impl.
         let i = 0
         const pyramid = binds[i++] as string
         const tierFilter = sql.includes('tier = ?') ? binds[i++] as string : null
         const rangeFrom = sql.includes('period_end > ?') ? binds[i++] as number : null
+        const endBound = sql.includes('period_end < ?') ? binds[i++] as number : null
         const rangeTo = sql.includes('period_start < ?') ? binds[i++] as number : null
         const results: ShardRow[] = []
         for (const row of shards.values()) {
           if (row.pyramid !== pyramid) continue
           if (tierFilter !== null && row.tier !== tierFilter) continue
           if (rangeFrom !== null && row.period_end <= rangeFrom) continue
+          if (endBound !== null && row.period_end >= endBound) continue
           if (rangeTo !== null && row.period_start >= rangeTo) continue
           results.push(row)
         }

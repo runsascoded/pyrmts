@@ -117,7 +117,7 @@ def schema_objects(
 ) -> list[SchemaObject]:
     """The objects `D1ShardIndex` needs, in dependency order (tables before
     the indexes on them). `skip_inventory=True` drops the shards table and
-    its index, matching the `skipInventory` construction option."""
+    its indexes, matching the `skipInventory` construction option."""
     w = quote_ident(watermarks_table)
     s = quote_ident(shards_table)
     out = [
@@ -166,6 +166,15 @@ def schema_objects(
                 f'ON {s} (pyramid, period_end)'
             ),
             columns=('pyramid', 'period_end'),
+        ))
+        out.append(SchemaObject(
+            name=f'{shards_table}_tier_period',
+            kind='index',
+            sql=(
+                f'CREATE INDEX IF NOT EXISTS {quote_ident(f"{shards_table}_tier_period")} '
+                f'ON {s} (pyramid, tier, period_end)'
+            ),
+            columns=('pyramid', 'tier', 'period_end'),
         ))
     return out
 

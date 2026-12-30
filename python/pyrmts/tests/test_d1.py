@@ -140,10 +140,14 @@ PERIOD_INDEX_DDL = (
     'CREATE INDEX IF NOT EXISTS "pyramid_shards_period" '
     'ON "pyramid_shards" (pyramid, period_end)'
 )
+TIER_PERIOD_INDEX_DDL = (
+    'CREATE INDEX IF NOT EXISTS "pyramid_shards_tier_period" '
+    'ON "pyramid_shards" (pyramid, tier, period_end)'
+)
 
 
 def test_schema_sql_matches_the_typescript_emitter():
-    assert schema_sql() == [WATERMARKS_DDL, SHARDS_DDL, PERIOD_INDEX_DDL]
+    assert schema_sql() == [WATERMARKS_DDL, SHARDS_DDL, PERIOD_INDEX_DDL, TIER_PERIOD_INDEX_DDL]
 
 
 def test_schema_sql_skip_inventory_drops_shards_table_and_its_index():
@@ -155,6 +159,7 @@ def test_schema_sql_custom_table_names_propagate_into_ddl_and_index_name():
         WATERMARKS_DDL.replace('"pyramid_watermarks"', '"t1_watermarks"'),
         SHARDS_DDL.replace('"pyramid_shards"', '"t1_shards"'),
         'CREATE INDEX IF NOT EXISTS "t1_shards_period" ON "t1_shards" (pyramid, period_end)',
+        'CREATE INDEX IF NOT EXISTS "t1_shards_tier_period" ON "t1_shards" (pyramid, tier, period_end)',
     ]
 
 
@@ -186,6 +191,7 @@ def test_verify_schema_clean_database_is_ok_and_issues_exact_queries():
             {'type': 'table', 'name': 'pyramid_watermarks'},
             {'type': 'table', 'name': 'pyramid_shards'},
             {'type': 'index', 'name': 'pyramid_shards_period'},
+            {'type': 'index', 'name': 'pyramid_shards_tier_period'},
         ],
         pragmas={
             'pyramid_watermarks': [
@@ -196,6 +202,7 @@ def test_verify_schema_clean_database_is_ok_and_issues_exact_queries():
                 'key', 'written_at',
             ],
             'pyramid_shards_period': ['pyramid', 'period_end'],
+            'pyramid_shards_tier_period': ['pyramid', 'tier', 'period_end'],
         },
     )
     diff = verify_schema(query=query)
@@ -204,12 +211,16 @@ def test_verify_schema_clean_database_is_ok_and_issues_exact_queries():
     assert diff.summary() == 'schema up to date'
     assert calls == [
         (
-            'SELECT type, name FROM sqlite_master WHERE name IN (?, ?, ?)',
-            ['pyramid_watermarks', 'pyramid_shards', 'pyramid_shards_period'],
+            'SELECT type, name FROM sqlite_master WHERE name IN (?, ?, ?, ?)',
+            [
+                'pyramid_watermarks', 'pyramid_shards', 'pyramid_shards_period',
+                'pyramid_shards_tier_period',
+            ],
         ),
         ('PRAGMA table_info("pyramid_watermarks")', []),
         ('PRAGMA table_info("pyramid_shards")', []),
         ('PRAGMA index_info("pyramid_shards_period")', []),
+        ('PRAGMA index_info("pyramid_shards_tier_period")', []),
     ]
 
 
@@ -220,6 +231,7 @@ def test_verify_schema_reports_the_index_a_pre_index_deployment_lacks():
         sqlite_master=[
             {'type': 'table', 'name': 'pyramid_watermarks'},
             {'type': 'table', 'name': 'pyramid_shards'},
+            {'type': 'index', 'name': 'pyramid_shards_tier_period'},
         ],
         pragmas={
             'pyramid_watermarks': [
@@ -229,6 +241,7 @@ def test_verify_schema_reports_the_index_a_pre_index_deployment_lacks():
                 'pyramid', 'tier', 'shard_dur', 'period_start', 'period_end',
                 'key', 'written_at',
             ],
+            'pyramid_shards_tier_period': ['pyramid', 'tier', 'period_end'],
         },
     )
     diff = verify_schema(query=query)
@@ -237,12 +250,38 @@ def test_verify_schema_reports_the_index_a_pre_index_deployment_lacks():
     assert diff.summary() == 'missing: pyramid_shards_period'
 
 
+def test_verify_schema_reports_the_tier_index_an_older_deployment_lacks():
+    """Deployments provisioned before `pyramid_shards_tier_period`
+    (`specs/bounded-list-shards.md`) have every other object."""
+    query, _ = _fake_query(
+        sqlite_master=[
+            {'type': 'table', 'name': 'pyramid_watermarks'},
+            {'type': 'table', 'name': 'pyramid_shards'},
+            {'type': 'index', 'name': 'pyramid_shards_period'},
+        ],
+        pragmas={
+            'pyramid_watermarks': [
+                'pyramid', 'tier', 'shard_dur', 'latest_period_end', 'updated_at',
+            ],
+            'pyramid_shards': [
+                'pyramid', 'tier', 'shard_dur', 'period_start', 'period_end',
+                'key', 'written_at',
+            ],
+            'pyramid_shards_period': ['pyramid', 'period_end'],
+        },
+    )
+    diff = verify_schema(query=query)
+    assert diff == SchemaDiff(missing=('pyramid_shards_tier_period',))
+    assert diff.summary() == 'missing: pyramid_shards_tier_period'
+
+
 def test_verify_schema_flags_a_table_missing_a_column():
     query, _ = _fake_query(
         sqlite_master=[
             {'type': 'table', 'name': 'pyramid_watermarks'},
             {'type': 'table', 'name': 'pyramid_shards'},
             {'type': 'index', 'name': 'pyramid_shards_period'},
+            {'type': 'index', 'name': 'pyramid_shards_tier_period'},
         ],
         pragmas={
             'pyramid_watermarks': ['pyramid', 'tier', 'shard_dur', 'latest_period_end'],
@@ -251,6 +290,7 @@ def test_verify_schema_flags_a_table_missing_a_column():
                 'key', 'written_at',
             ],
             'pyramid_shards_period': ['pyramid', 'period_end'],
+            'pyramid_shards_tier_period': ['pyramid', 'tier', 'period_end'],
         },
     )
     diff = verify_schema(query=query)
@@ -269,6 +309,7 @@ def test_verify_schema_flags_an_index_on_the_wrong_columns():
             {'type': 'table', 'name': 'pyramid_watermarks'},
             {'type': 'table', 'name': 'pyramid_shards'},
             {'type': 'index', 'name': 'pyramid_shards_period'},
+            {'type': 'index', 'name': 'pyramid_shards_tier_period'},
         ],
         pragmas={
             'pyramid_watermarks': [
@@ -279,6 +320,7 @@ def test_verify_schema_flags_an_index_on_the_wrong_columns():
                 'key', 'written_at',
             ],
             'pyramid_shards_period': ['period_end', 'pyramid'],
+            'pyramid_shards_tier_period': ['pyramid', 'tier', 'period_end'],
         },
     )
     diff = verify_schema(query=query)
@@ -302,6 +344,7 @@ def test_verify_schema_tolerates_registered_extra_columns_but_still_flags_strays
             {'type': 'table', 'name': 'pyramid_watermarks'},
             {'type': 'table', 'name': 'pyramid_shards'},
             {'type': 'index', 'name': 'pyramid_shards_period'},
+            {'type': 'index', 'name': 'pyramid_shards_tier_period'},
         ],
         pragmas={
             'pyramid_watermarks': [
@@ -309,6 +352,7 @@ def test_verify_schema_tolerates_registered_extra_columns_but_still_flags_strays
             ],
             'pyramid_shards': base + extra,
             'pyramid_shards_period': ['pyramid', 'period_end'],
+            'pyramid_shards_tier_period': ['pyramid', 'tier', 'period_end'],
         },
     )
     # Registered → clean.
@@ -329,6 +373,7 @@ def test_verify_schema_tolerates_registered_extra_columns_but_still_flags_strays
             {'type': 'table', 'name': 'pyramid_watermarks'},
             {'type': 'table', 'name': 'pyramid_shards'},
             {'type': 'index', 'name': 'pyramid_shards_period'},
+            {'type': 'index', 'name': 'pyramid_shards_tier_period'},
         ],
         pragmas={
             'pyramid_watermarks': [
@@ -336,6 +381,7 @@ def test_verify_schema_tolerates_registered_extra_columns_but_still_flags_strays
             ],
             'pyramid_shards': base + extra + ['stray'],
             'pyramid_shards_period': ['pyramid', 'period_end'],
+            'pyramid_shards_tier_period': ['pyramid', 'tier', 'period_end'],
         },
     )
     assert verify_schema(
@@ -358,5 +404,7 @@ def test_apply_schema_runs_every_statement_with_no_params():
         return []
 
     applied = apply_schema(query=query)
-    assert applied == [WATERMARKS_DDL, SHARDS_DDL, PERIOD_INDEX_DDL]
-    assert calls == [(WATERMARKS_DDL, []), (SHARDS_DDL, []), (PERIOD_INDEX_DDL, [])]
+    assert applied == [WATERMARKS_DDL, SHARDS_DDL, PERIOD_INDEX_DDL, TIER_PERIOD_INDEX_DDL]
+    assert calls == [
+        (WATERMARKS_DDL, []), (SHARDS_DDL, []), (PERIOD_INDEX_DDL, []), (TIER_PERIOD_INDEX_DDL, []),
+    ]

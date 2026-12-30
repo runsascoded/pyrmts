@@ -32,6 +32,7 @@
 
 import {
   encodeWatermarkKey,
+  matchesListShardsFilter,
   type ListShardsFilter,
   type RecordShardInput,
   type RecordedShard,
@@ -181,14 +182,9 @@ export class ManifestShardIndex implements ShardIndex {
     if (bytes === null) return []
     const manifest = parseManifest(bytes)
     if (manifest === null || manifest.shards === undefined) return []
-    const tierFilter = filter?.tier
-    const rangeFromMs = filter?.range?.from.getTime()
-    const rangeToMs = filter?.range?.to.getTime()
     const out: RecordedShard[] = []
     for (const s of manifest.shards) {
-      if (tierFilter !== undefined && s.tier !== tierFilter) continue
-      if (rangeFromMs !== undefined && s.periodEnd <= rangeFromMs) continue
-      if (rangeToMs !== undefined && s.periodStart >= rangeToMs) continue
+      if (!matchesListShardsFilter(s, filter)) continue
       out.push({
         tier: s.tier,
         shardDur: s.shardDur as Shard,

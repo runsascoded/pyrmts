@@ -13,7 +13,7 @@
 
 import {
   planQuery,
-  planQueryFromInventory,
+  planQueryFromIndex,
   stitch,
   type Pyramid,
   type ShardIndex,
@@ -28,18 +28,17 @@ export interface ServeOptions {
   // Required when `shardIndex` is set. Matches the string the writer
   // records shards under.
   pyramidName?: string
-  // Min-cover-aware planning: when set, `serveQuery` calls
-  // `shardIndex.listShards(pyramidName, { range })` and hands the
-  // inventory to `planQueryFromInventory` instead of `planQuery`. Use
-  // for pyramids maintained under min-cover semantics (rungs get
-  // superseded by larger consolidations and never materialize their
-  // "last constituent"). Without this, planning uses the
-  // ladder × watermark grid and can synthesize keys for tiles that
-  // don't exist.
+  // Min-cover-aware planning: when set, `serveQuery` plans with
+  // `planQueryFromIndex` (`listShardsForPlan`, then
+  // `planQueryFromInventory`) instead of `planQuery`. Use for pyramids
+  // maintained under min-cover semantics (rungs get superseded by larger
+  // consolidations and never materialize their "last constituent").
+  // Without this, planning uses the ladder × watermark grid and can
+  // synthesize keys for tiles that don't exist.
   //
-  // Pass a `CachedShardIndex` if you want per-isolate `listShards`
-  // memoization. Watermarks (`watermarks` below) are still consulted for
-  // freshness gates (`authoritativeEnd`, `earliestPerShard`).
+  // Watermarks (`watermarks` below) are still consulted for freshness
+  // gates (`authoritativeEnd`, `earliestPerShard`), and their keys bound
+  // the listing's row lengths (`ListShardsFilter.maxPeriodMs`).
   shardIndex?: ShardIndex
   // Per-tier latest-complete-bin instants. Missing tiers default to "complete
   // through `to`" (see planQuery semantics).
@@ -130,10 +129,7 @@ export async function serveQuery(opts: ServeOptions): Promise<Response> {
       if (opts.pyramidName === undefined) {
         throw new Error('serveQuery: pyramidName is required when shardIndex is set')
       }
-      const registered = await opts.shardIndex.listShards(opts.pyramidName, {
-        range: { from, to },
-      })
-      plan = planQueryFromInventory(pyramid, planInput, registered)
+      plan = await planQueryFromIndex(pyramid, planInput, opts.shardIndex, opts.pyramidName)
     } else {
       plan = planQuery(pyramid, planInput)
     }

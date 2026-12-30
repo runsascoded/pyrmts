@@ -5,6 +5,7 @@ export {
   filterCellsAndRes,
   filterCellsByCover,
   planGeoQuery,
+  planGeoQueryFromIndex,
   planGeoQueryFromInventory,
 } from './planner.js'
 export type {

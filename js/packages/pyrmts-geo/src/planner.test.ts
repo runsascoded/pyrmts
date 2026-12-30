@@ -1,8 +1,8 @@
 import { getResolution, latLngToCell } from 'h3-js'
-import { memStorage, type Pyramid, type RecordedShard } from 'pyrmts'
+import { matchesListShardsFilter, memStorage, type ListShardsFilter, type Pyramid, type RecordedShard, type ShardIndex } from 'pyrmts'
 import { describe, expect, test } from 'vitest'
 import { h3Index } from './h3-index.js'
-import { filterCellsAndRes, planGeoQuery, planGeoQueryFromInventory } from './planner.js'
+import { filterCellsAndRes, planGeoQuery, planGeoQueryFromIndex, planGeoQueryFromInventory } from './planner.js'
 import { s2Index } from './s2-index.js'
 import type { GeoPyramid, SpatialIndex } from './spatial-index.js'
 
@@ -457,5 +457,63 @@ describe('planGeoQuery: targetBin', () => {
     expect(plan.outputBin).toBe('1mo')
     expect(plan.outputRes).toBe(9)
     expect(plan.segments.map(s => s.shardTier.name)).toEqual(['mo1'])
+  })
+})
+
+describe('planGeoQueryFromIndex', () => {
+  const shards: RecordedShard[] = [
+    ...['01', '02', '03'].map((m, k): RecordedShard => ({
+      tier: 'h1',
+      shardDur: '1mo',
+      periodStart: d(`2026-${m}-01T00:00:00Z`),
+      periodEnd: d(`2026-0${k + 2}-01T00:00:00Z`),
+      key: `trips/h1/2026-${m}.parquet`,
+    })),
+    { tier: 'd1', shardDur: '1y', periodStart: d('2026-01-01T00:00:00Z'), periodEnd: d('2027-01-01T00:00:00Z'), key: 'trips/d1/2026.parquet' },
+    { tier: 'mo1', shardDur: '1y', periodStart: d('2026-01-01T00:00:00Z'), periodEnd: d('2027-01-01T00:00:00Z'), key: 'trips/mo1/2026.parquet' },
+  ]
+
+  function recording(rows: RecordedShard[]): { index: ShardIndex; filters: ListShardsFilter[] } {
+    const filters: ListShardsFilter[] = []
+    const index: ShardIndex = {
+      getWatermarks: async () => new Map(),
+      recordShard: async () => { throw new Error('read-only') },
+      listShards: async (_name, filter) => {
+        filters.push(filter ?? {})
+        return rows.filter(r => matchesListShardsFilter(
+          { tier: r.tier, periodStart: r.periodStart.getTime(), periodEnd: r.periodEnd.getTime() },
+          filter,
+        ))
+      },
+    }
+    return { index, filters }
+  }
+
+  test('plans as from the whole inventory, listing only the output tier when it covers the window', async () => {
+    const pyramid = ctbkPyramid([9, 7, 5])
+    const input = {
+      range: { from: d('2026-02-01T00:00:00Z'), to: d('2026-03-01T00:00:00Z') },
+      binBudget: 100,
+      bbox: NYC,
+      cellBudget: 500,
+    }
+    const { index, filters } = recording(shards)
+    const plan = await planGeoQueryFromIndex(pyramid, input, index, 'trips')
+    expect(plan).toEqual(planGeoQueryFromInventory(pyramid, input, shards))
+    expect(plan.segments.map(s => s.keys)).toEqual([['trips/d1/2026.parquet']])
+    expect(filters).toEqual([{
+      tier: 'd1',
+      range: { from: d('2026-02-01T00:00:00Z'), to: d('2026-03-01T00:00:00Z') },
+      maxPeriodMs: 366 * 24 * 3_600_000,
+    }])
+  })
+
+  test('rejects bad geo input before listing anything', async () => {
+    const { index, filters } = recording(shards)
+    await expect(planGeoQueryFromIndex(ctbkPyramid([9, 7, 5]), {
+      range: { from: d('2026-02-01T00:00:00Z'), to: d('2026-03-01T00:00:00Z') },
+      binBudget: 100,
+    }, index, 'trips')).rejects.toThrow('planGeoQueryFromInventory: pass either `bbox` or `outputCells`')
+    expect(filters).toEqual([])
   })
 })

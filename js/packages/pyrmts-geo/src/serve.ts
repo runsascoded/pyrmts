@@ -18,7 +18,7 @@ import {
   type SmoothingSpec,
   type SmoothMode,
 } from 'pyrmts'
-import { filterCellsAndRes, planGeoQuery, planGeoQueryFromInventory, type BBox } from './planner.js'
+import { filterCellsAndRes, planGeoQuery, planGeoQueryFromIndex, type BBox } from './planner.js'
 import { getSpatialIndex } from './spatial-index.js'
 import type { GeoPyramid } from './spatial-index.js'
 
@@ -26,7 +26,7 @@ export interface ServeGeoOptions {
   pyramid: GeoPyramid
   request: Request
   // See pyrmts-cfw `ServeOptions.pyramidName` / `ServeOptions.shardIndex`.
-  // Setting both switches planning to `planGeoQueryFromInventory` for
+  // Setting both switches planning to `planGeoQueryFromIndex` for
   // min-cover safety.
   pyramidName?: string
   shardIndex?: ShardIndex
@@ -120,10 +120,7 @@ export async function serveGeoQuery(opts: ServeGeoOptions): Promise<Response> {
       if (opts.pyramidName === undefined) {
         throw new Error('serveGeoQuery: pyramidName is required when shardIndex is set')
       }
-      const registered = await opts.shardIndex.listShards(opts.pyramidName, {
-        range: { from, to },
-      })
-      plan = planGeoQueryFromInventory(pyramid, planInput, registered)
+      plan = await planGeoQueryFromIndex(pyramid, planInput, opts.shardIndex, opts.pyramidName)
     } else {
       plan = planGeoQuery(pyramid, planInput)
     }

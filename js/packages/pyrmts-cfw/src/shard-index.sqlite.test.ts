@@ -1,6 +1,7 @@
 // D1ShardIndex against a real SQLite engine (`node:sqlite`), exercising
 // the actual DDL from `schemaSql()` — including the `(pyramid, period_end)`
-// secondary index — and asserting on `EXPLAIN QUERY PLAN` output.
+// and `(pyramid, tier, period_end)` secondary indexes — and asserting on
+// `EXPLAIN QUERY PLAN` output.
 //
 // The mock-based tests in `shard-index.test.ts` verify the wire format;
 // these verify the plan. The failure mode this file exists to prevent is a
@@ -16,6 +17,7 @@ import type { RecordedShard } from 'pyrmts'
 // prefix and fails to resolve it, so load it via `process.getBuiltinModule`
 // (which bypasses the module graph entirely) instead of a static import.
 const { DatabaseSync: SqliteDatabase } = process.getBuiltinModule('node:sqlite')
+import { assertShardIndexConformance } from 'pyrmts/test-utils'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import { D1ShardIndex } from './shard-index.js'
@@ -125,6 +127,19 @@ describe('D1ShardIndex on real SQLite', () => {
     ])
   })
 
+  test('tier-pinned window with `maxPeriodMs` seeks the tier index on both bounds of `period_end`', async () => {
+    await idx.listShards('avail', {
+      tier: '1h',
+      range: { from: new Date(150 * HOUR), to: new Date(151 * HOUR) },
+      maxPeriodMs: HOUR,
+    })
+    const { sql, binds } = selects[selects.length - 1]!
+    expect(binds).toEqual(['avail', '1h', 150 * HOUR, 152 * HOUR, 151 * HOUR])
+    expect(planFor(db, sql, binds)).toEqual([
+      'SEARCH pyramid_shards USING INDEX pyramid_shards_tier_period (pyramid=? AND tier=? AND period_end>? AND period_end<?)',
+    ])
+  })
+
   test('narrow window returns exactly the intersecting shards, identically to a no-index table', async () => {
     // Intersection semantics: period_end > from AND period_start < to, so a
     // [150h, 152h) window matches hours 150 and 151 in each of 3 tiers.
@@ -180,6 +195,14 @@ describe('D1ShardIndex on real SQLite', () => {
   })
 })
 
+describe('D1ShardIndex on real SQLite: conformance', () => {
+  assertShardIndexConformance(() => {
+    const db = new SqliteDatabase(':memory:')
+    for (const stmt of D1ShardIndex.schemaSql()) db.exec(stmt)
+    return new D1ShardIndex(sqliteD1(db).d1, { now: () => 0 })
+  })
+})
+
 describe('D1ShardIndex.verifySchema on real SQLite', () => {
   // Real SQLite here rather than a mock, because the whole value of
   // `verifySchema` is agreeing with what SQLite actually reports through
@@ -210,7 +233,7 @@ describe('D1ShardIndex.verifySchema on real SQLite', () => {
   test('an empty database reports every object missing', async () => {
     expect(await D1ShardIndex.verifySchema(d1)).toEqual({
       ok: false,
-      missing: ['pyramid_watermarks', 'pyramid_shards', 'pyramid_shards_period'],
+      missing: ['pyramid_watermarks', 'pyramid_shards', 'pyramid_shards_period', 'pyramid_shards_tier_period'],
       mismatched: [],
     })
   })
@@ -225,11 +248,20 @@ describe('D1ShardIndex.verifySchema on real SQLite', () => {
     })
   })
 
+  test('a deployment from before the tier index reports exactly that index', async () => {
+    applySchema()
+    db.exec('DROP INDEX "pyramid_shards_tier_period"')
+    expect(await D1ShardIndex.verifySchema(d1)).toEqual({
+      ok: false, missing: ['pyramid_shards_tier_period'], mismatched: [],
+    })
+  })
+
   test('an index on the wrong columns is mismatched, not ok', async () => {
     // `(period_end, pyramid)` cannot serve the windowed seek that
     // `(pyramid, period_end)` does, so it must not read as equivalent.
     db.exec(D1ShardIndex.schemaSql()[0]!)
     db.exec(D1ShardIndex.schemaSql()[1]!)
+    db.exec(D1ShardIndex.schemaSql()[3]!)
     db.exec('CREATE INDEX "pyramid_shards_period" ON "pyramid_shards" (period_end, pyramid)')
     expect(await D1ShardIndex.verifySchema(d1)).toEqual({
       ok: false,
@@ -244,8 +276,7 @@ describe('D1ShardIndex.verifySchema on real SQLite', () => {
       'shard_dur TEXT NOT NULL, latest_period_end INTEGER NOT NULL, ' +
       'PRIMARY KEY (pyramid, tier, shard_dur)) WITHOUT ROWID',
     )
-    db.exec(D1ShardIndex.schemaSql()[1]!)
-    db.exec(D1ShardIndex.schemaSql()[2]!)
+    for (const stmt of D1ShardIndex.schemaSql().slice(1)) db.exec(stmt)
     expect(await D1ShardIndex.verifySchema(d1)).toEqual({
       ok: false,
       missing: [],
@@ -260,7 +291,7 @@ describe('D1ShardIndex.verifySchema on real SQLite', () => {
     })
     // …while the full expectation still flags the absent inventory objects.
     expect((await D1ShardIndex.verifySchema(d1)).missing).toEqual([
-      'pyramid_shards', 'pyramid_shards_period',
+      'pyramid_shards', 'pyramid_shards_period', 'pyramid_shards_tier_period',
     ])
   })
 

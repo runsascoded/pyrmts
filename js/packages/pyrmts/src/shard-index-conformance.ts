@@ -271,6 +271,35 @@ export function assertShardIndexConformance(
         ])
       })
 
+      test('listShards { tier, range, maxPeriodMs } drops rows reaching past `to + maxPeriodMs`', async () => {
+        const idx = makeIndex()
+        const hour = (h: number): Date => new Date(Date.UTC(2026, 5, 21, h))
+        const rows: Array<[string, '1h' | '4h', number, number]> = [
+          ['a', '1h', 10, 11],  // intersects, ends well inside the bound
+          ['b', '4h', 11, 15],  // intersects, but 4h long: ends past 12:00 + 1h
+          ['c', '1h', 13, 14],  // starts after the range
+          ['d', '1h', 10, 11],  // another tier
+        ]
+        for (const [key, shardDur, start, end] of rows) {
+          await idx.recordShard({
+            pyramidName: 'avail',
+            tier: key === 'd' ? '1d' : '15m',
+            shardDur,
+            periodStart: hour(start),
+            periodEnd: hour(end),
+            key,
+          })
+        }
+        const keys = async (maxPeriodMs: number): Promise<string[]> =>
+          (await idx.listShards('avail', {
+            tier: '15m',
+            range: { from: new Date(Date.UTC(2026, 5, 21, 10, 30)), to: hour(12) },
+            maxPeriodMs,
+          })).map(r => r.key).sort()
+        expect(await keys(3_600_000)).toEqual(['a'])
+        expect(await keys(4 * 3_600_000)).toEqual(['a', 'b'])
+      })
+
       test('recordShard populates writtenAt (advances on re-record)', async () => {
         // The manifest-index test factory uses a fixed `now` clock, so we
         // just check writtenAt is present and matches the clock.

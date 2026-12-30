@@ -27,6 +27,7 @@ describe('pyrmts-geo public exports', () => {
       'mergeRanges',
       'minimalCover',
       'planGeoQuery',
+      'planGeoQueryFromIndex',
       'planGeoQueryFromInventory',
       's2IdToToken',
       's2Index',

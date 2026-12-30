@@ -42,6 +42,7 @@ export {
   ceilToSpan,
   floorToSpan,
   formatPeriod,
+  maxShardSpanMs,
   nominalMs,
   parseDuration,
   shardPeriodsCovering,
@@ -51,8 +52,15 @@ export { shardBuildableAt, sourceTierFor } from './cascade-source.js'
 
 export type { ParsedTimeSpan } from './axis.js'
 
-export { DEFAULT_AUTO_MULTIPLIER, planQuery, planQueryFromInventory } from './planner.js'
+export {
+  DEFAULT_AUTO_MULTIPLIER,
+  listShardsForPlan,
+  planQuery,
+  planQueryFromIndex,
+  planQueryFromInventory,
+} from './planner.js'
 export type {
+  ListShardsForPlanOptions,
   PlanQueryInput,
   PlanSegment,
   QueryPlan,
@@ -101,6 +109,7 @@ export {
   WATERMARK_KEY_SEPARATOR,
   decodeWatermarkKey,
   encodeWatermarkKey,
+  matchesListShardsFilter,
 } from './shard-index.js'
 export type {
   CachedShardIndexOptions,

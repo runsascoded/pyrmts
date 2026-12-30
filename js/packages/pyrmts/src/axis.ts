@@ -33,6 +33,19 @@ export function fixedDurationMs(d: Duration | string): number {
   return count * MS[unit]
 }
 
+// Upper bound on one shard period's length in ms: exact for fixed-width
+// shards, 31d per month and 366d per year for calendar ones. `undefined`
+// for shards that aren't time spans (`1run`).
+export function maxShardSpanMs(shard: Shard | string): number | undefined {
+  const m = SPAN_RE.exec(shard)
+  if (!m) return undefined
+  const count = parseInt(m[1]!, 10)
+  const unit = m[2] as TimeUnit
+  if (unit === 'mo') return count * 31 * MS.d
+  if (unit === 'y') return count * 366 * MS.d
+  return count * MS[unit]
+}
+
 // Add `span` to a UTC instant. Calendar-aware for mo/y.
 export function addSpan(t: Date, span: ParsedTimeSpan): Date {
   const { count, unit } = span

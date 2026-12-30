@@ -18,12 +18,17 @@ PERIOD_INDEX_DDL = (
     'CREATE INDEX IF NOT EXISTS "pyramid_shards_period" '
     'ON "pyramid_shards" (pyramid, period_end)'
 )
+TIER_PERIOD_INDEX_DDL = (
+    'CREATE INDEX IF NOT EXISTS "pyramid_shards_tier_period" '
+    'ON "pyramid_shards" (pyramid, tier, period_end)'
+)
 
 FULL_SCHEMA = {
     'sqlite_master': [
         {'type': 'table', 'name': 'pyramid_watermarks'},
         {'type': 'table', 'name': 'pyramid_shards'},
         {'type': 'index', 'name': 'pyramid_shards_period'},
+        {'type': 'index', 'name': 'pyramid_shards_tier_period'},
     ],
     'pragmas': {
         'pyramid_watermarks': [
@@ -34,6 +39,7 @@ FULL_SCHEMA = {
             'key', 'written_at',
         ],
         'pyramid_shards_period': ['pyramid', 'period_end'],
+        'pyramid_shards_tier_period': ['pyramid', 'tier', 'period_end'],
     },
 }
 
@@ -64,6 +70,7 @@ def test_schema_prints_a_runnable_script_of_semicolon_terminated_statements():
         WATERMARKS_DDL_HEAD,
         'CREATE TABLE IF NOT EXISTS "pyramid_shards" (',
         PERIOD_INDEX_DDL,
+        TIER_PERIOD_INDEX_DDL,
     ]
 
 
@@ -78,9 +85,10 @@ def test_schema_skip_inventory_emits_only_the_watermarks_table():
 def test_schema_custom_table_names_reach_the_emitted_ddl():
     result = CliRunner().invoke(cli, ['d1', 'schema', '-s', 't1_shards'])
     assert result.exit_code == 0
-    assert result.output.rstrip().split('\n')[-1] == (
-        'CREATE INDEX IF NOT EXISTS "t1_shards_period" ON "t1_shards" (pyramid, period_end);'
-    )
+    assert result.output.rstrip().split('\n')[-2:] == [
+        'CREATE INDEX IF NOT EXISTS "t1_shards_period" ON "t1_shards" (pyramid, period_end);',
+        'CREATE INDEX IF NOT EXISTS "t1_shards_tier_period" ON "t1_shards" (pyramid, tier, period_end);',
+    ]
 
 
 def test_verify_clean_database_prints_up_to_date_and_exits_zero(monkeypatch):
@@ -89,10 +97,11 @@ def test_verify_clean_database_prints_up_to_date_and_exits_zero(monkeypatch):
     assert result.exit_code == 0
     assert result.output == 'schema up to date\n'
     assert [sql for sql, _ in calls] == [
-        'SELECT type, name FROM sqlite_master WHERE name IN (?, ?, ?)',
+        'SELECT type, name FROM sqlite_master WHERE name IN (?, ?, ?, ?)',
         'PRAGMA table_info("pyramid_watermarks")',
         'PRAGMA table_info("pyramid_shards")',
         'PRAGMA index_info("pyramid_shards_period")',
+        'PRAGMA index_info("pyramid_shards_tier_period")',
     ]
 
 
@@ -102,7 +111,7 @@ def test_verify_exits_nonzero_when_the_period_index_is_absent(monkeypatch):
     pragmas = {k: v for k, v in FULL_SCHEMA['pragmas'].items() if k != 'pyramid_shards_period'}
     _install_fake_query(
         monkeypatch,
-        sqlite_master=[r for r in FULL_SCHEMA['sqlite_master'] if r['type'] == 'table'],
+        sqlite_master=[r for r in FULL_SCHEMA['sqlite_master'] if r['name'] != 'pyramid_shards_period'],
         pragmas=pragmas,
     )
     result = CliRunner().invoke(cli, ['d1', 'verify'])
@@ -114,7 +123,7 @@ def test_verify_json_emits_the_full_diff(monkeypatch):
     pragmas = {k: v for k, v in FULL_SCHEMA['pragmas'].items() if k != 'pyramid_shards_period'}
     _install_fake_query(
         monkeypatch,
-        sqlite_master=[r for r in FULL_SCHEMA['sqlite_master'] if r['type'] == 'table'],
+        sqlite_master=[r for r in FULL_SCHEMA['sqlite_master'] if r['name'] != 'pyramid_shards_period'],
         pragmas=pragmas,
     )
     result = CliRunner().invoke(cli, ['d1', 'verify', '-j'])
@@ -185,6 +194,7 @@ def test_apply_runs_every_statement_and_reports_each(monkeypatch):
         WATERMARKS_DDL_HEAD,
         'CREATE TABLE IF NOT EXISTS "pyramid_shards" (',
         PERIOD_INDEX_DDL,
+        TIER_PERIOD_INDEX_DDL,
     ]
 
 

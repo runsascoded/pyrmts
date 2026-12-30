@@ -65,12 +65,34 @@ export interface RecordedShard {
 
 // Optional filter for `ShardIndex.listShards`. `tier` filters to a single
 // tier; `range` filters to rows whose `[periodStart, periodEnd)`
-// intersects `[range.from, range.to)`. Both are advisory — callers may
-// further filter in memory. Impls should push the filter down when
-// possible (D1: WHERE clause; manifest: post-parse filter).
+// intersects `[range.from, range.to)`. Impls should push the filter down
+// when possible (D1: WHERE clause; manifest: post-parse filter).
+//
+// `maxPeriodMs` (with `range`) is the caller's bound on row length
+// (`periodEnd - periodStart`): a row that starts before `range.to` then
+// ends before `range.to + maxPeriodMs`, so impls also drop rows ending at
+// or past that. It turns D1's `(pyramid, tier, period_end)` seek into a
+// scan bounded at both ends. The bound must be true: a longer row reaching
+// past it is dropped. `listShardsForPlan` derives it from the tier's
+// ladder and recorded watermark keys.
 export interface ListShardsFilter {
   tier?: string
   range?: { from: Date; to: Date }
+  maxPeriodMs?: number
+}
+
+// The `ListShardsFilter` predicate, for impls that filter in memory.
+export function matchesListShardsFilter(
+  row: { tier: string; periodStart: number; periodEnd: number },
+  filter: ListShardsFilter | undefined,
+): boolean {
+  if (filter === undefined) return true
+  if (filter.tier !== undefined && row.tier !== filter.tier) return false
+  const range = filter.range
+  if (range === undefined) return true
+  const toMs = range.to.getTime()
+  if (row.periodEnd <= range.from.getTime() || row.periodStart >= toMs) return false
+  return filter.maxPeriodMs === undefined || row.periodEnd < toMs + filter.maxPeriodMs
 }
 
 export interface ShardIndex {

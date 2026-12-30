@@ -453,6 +453,62 @@ describe('serveQuery', () => {
     expect(body.records).toEqual([])
   })
 
+  test('shardIndex path lists the smoothing lead-in, not just the visible range', async () => {
+    // A 24h window at h1 with `smooth=3h` (centered) plans one bin before
+    // `from`: `[Jan 31 23:00, Feb 2 01:00)`. The January tile covers that
+    // lead-in bin but ends exactly at `from`, so listing only `{from, to}`
+    // misses it, and the walk stops at its first uncovered cursor.
+    const pyramid = buildPyramid()
+    const shardIndex = new ManifestShardIndex(memStorage(), { includeInventory: true, now: () => 0 })
+    for (const [start, end, month] of [
+      ['2026-01-01', '2026-02-01', '2026-01'],
+      ['2026-02-01', '2026-03-01', '2026-02'],
+    ] as const) {
+      await shardIndex.recordShard({
+        pyramidName: 'awair',
+        tier: 'h1',
+        shardDur: '1mo',
+        periodStart: new Date(`${start}T00:00:00Z`),
+        periodEnd: new Date(`${end}T00:00:00Z`),
+        key: `awair-17617/h1/${month}.parquet`,
+      })
+    }
+    const res = await serveQuery({
+      pyramid,
+      pyramidName: 'awair',
+      shardIndex,
+      tolerateMissingShards: true,
+      request: new Request(
+        'https://serve.example/?'
+        + 'from=2026-02-01T00:00:00Z'
+        + '&to=2026-02-02T00:00:00Z'
+        + '&bin_budget=100'
+        + '&device_id=17617'
+        + '&smooth=3h',
+      ),
+    })
+    expect(res.status).toBe(200)
+    const body = await res.json() as ResponseBody
+    expect(body.plan.segments).toEqual([
+      {
+        tier: 'h1',
+        shardDur: '1mo',
+        from: '2026-01-31T23:00:00.000Z',
+        to: '2026-02-01T00:00:00.000Z',
+        reaggregate: false,
+        keys: ['awair-17617/h1/2026-01.parquet'],
+      },
+      {
+        tier: 'h1',
+        shardDur: '1mo',
+        from: '2026-02-01T00:00:00.000Z',
+        to: '2026-02-02T01:00:00.000Z',
+        reaggregate: false,
+        keys: ['awair-17617/h1/2026-02.parquet'],
+      },
+    ])
+  })
+
   test('shardIndex without pyramidName is a 400', async () => {
     const pyramid = buildPyramid()
     const shardIndex = new ManifestShardIndex(memStorage(), { includeInventory: true, now: () => 0 })

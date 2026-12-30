@@ -11,18 +11,19 @@
 // ranges (`CompactChunks`), `stats` its `{col: [min, max]}`.
 //
 // A fill is one `db.batch` (a transaction), so a files row exists only beside
-// all of its row groups; a reader needs no completeness check. A lookup is one
+// all of its row groups; a reader needs no completeness check. A fill can be
+// built where the footer is (`rowGroupFill`; pyrmts' Python writer builds the
+// same payload) and written with `put`. A lookup is one
 // statement for all of a segment's keys: the files rows, LEFT JOINed to the
 // row groups the request's predicates could select (a hit with none reads
 // nothing). The predicates are evaluated in SQL over each row group's `stats`
 // JSON and select a superset of what `fetchShardData`'s own pruning selects,
 // which runs again on the result. They read each row group once, with no
 // subquery per row group: D1 bills rows read, counting a subquery's rows too.
-import { fingerprint, indexEntry, syntheticMetadata, } from 'pyrmts';
+import { fingerprint, rowGroupFill, syntheticMetadata, } from 'pyrmts';
 const DEFAULT_FILES_TABLE = 'pyramid_rg_files';
 const DEFAULT_SCHEMAS_TABLE = 'pyramid_rg_schemas';
 const DEFAULT_ROW_GROUPS_TABLE = 'pyramid_row_groups';
-const DEFAULT_FILL_CHUNK_BYTES = 512 * 1024;
 const DEFAULT_LOOKUP_SQL_BYTES = 90_000;
 // D1's cap on bound parameters per statement.
 const MAX_BINDS = 100;
@@ -185,42 +186,49 @@ export class D1RowGroupIndex {
     async fill(key, file) {
         if (this.opts.shouldFill !== undefined && !this.opts.shouldFill(key, file.metadata))
             return;
-        const entry = indexEntry(file.metadata, this.opts.statsCols);
-        if (entry === null)
+        const fill = await rowGroupFill(key, file, {
+            ...(this.opts.statsCols !== undefined ? { statsCols: this.opts.statsCols } : {}),
+            ...(this.opts.now !== undefined ? { now: this.opts.now } : {}),
+            ...(this.opts.fillChunkBytes !== undefined ? { fillChunkBytes: this.opts.fillChunkBytes } : {}),
+        });
+        if (fill === null)
             return;
+        await this.put(fill);
+    }
+    /** Write a fill built elsewhere (`rowGroupFill`, or pyrmts' Python writer),
+     * e.g. one a writer sent through a proxy. `shouldFill` doesn't apply; the
+     * writer decided. Throws when `fill.fp` isn't the schema's fingerprint. */
+    async put(fill) {
         const batch = this.db.batch?.bind(this.db);
         if (batch === undefined)
-            throw new Error('D1RowGroupIndex.fill: needs `db.batch` (a fill must be one transaction)');
-        const fp = await fingerprint(entry.schemaJson);
-        const stmts = [
-            this.db.prepare(`DELETE FROM ${this.rowGroups} WHERE scope = ?1 AND key = ?2`).bind(this.scope, key),
-            this.db.prepare(`INSERT OR IGNORE INTO ${this.schemas} (fp, schema) VALUES (?1, ?2)`).bind(fp, entry.schemaJson),
-        ];
+            throw new Error('D1RowGroupIndex.put: needs `db.batch` (a fill must be one transaction)');
+        if (await fingerprint(fill.schema) !== fill.fp) {
+            throw new Error(`D1RowGroupIndex.put: ${fill.key}: fp ${fill.fp} isn't the schema's fingerprint`);
+        }
+        await batch(this.fillStatements(fill).map(({ sql, binds }) => this.db.prepare(sql).bind(...binds)));
+    }
+    /** A fill's statements, in order: the files row and row groups deleted,
+     * the schema inserted if new, the row groups inserted (one statement per
+     * `fill.rowGroups` element), the files row inserted. Run as one batch (D1
+     * runs a binding's batch as a transaction). Were they run one at a time,
+     * a reader would still never see a files row without all its row groups:
+     * the files row goes first and comes back last. */
+    fillStatements(fill) {
         const insert = `INSERT INTO ${this.rowGroups} (scope, key, rg, row_start, num_rows, stats, chunks)\n` +
             `SELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n` +
             `  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\n` +
             `FROM json_each(?3) j`;
-        const limit = this.opts.fillChunkBytes ?? DEFAULT_FILL_CHUNK_BYTES;
-        let chunk = [];
-        let bytes = 0;
-        const flush = () => {
-            if (chunk.length === 0)
-                return;
-            stmts.push(this.db.prepare(insert).bind(this.scope, key, `[${chunk.join(',')}]`));
-            chunk = [];
-            bytes = 0;
-        };
-        for (const g of entry.rowGroups) {
-            const json = JSON.stringify([g.rg, g.rowStart, g.numRows, g.stats, g.chunks]);
-            if (bytes > 0 && bytes + json.length > limit)
-                flush();
-            chunk.push(json);
-            bytes += json.length + 1;
-        }
-        flush();
-        stmts.push(this.db.prepare(`INSERT OR REPLACE INTO ${this.files} (scope, key, etag, size, schema_fp, n_rgs, filled_at)\n` +
-            `VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`).bind(this.scope, key, file.etag, file.size, fp, entry.rowGroups.length, (this.opts.now ?? Date.now)()));
-        await batch(stmts);
+        return [
+            { sql: `DELETE FROM ${this.files} WHERE scope = ?1 AND key = ?2`, binds: [this.scope, fill.key] },
+            { sql: `DELETE FROM ${this.rowGroups} WHERE scope = ?1 AND key = ?2`, binds: [this.scope, fill.key] },
+            { sql: `INSERT OR IGNORE INTO ${this.schemas} (fp, schema) VALUES (?1, ?2)`, binds: [fill.fp, fill.schema] },
+            ...fill.rowGroups.map(json => ({ sql: insert, binds: [this.scope, fill.key, json] })),
+            {
+                sql: `INSERT OR REPLACE INTO ${this.files} (scope, key, etag, size, schema_fp, n_rgs, filled_at)\n` +
+                    `VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
+                binds: [this.scope, fill.key, fill.etag, fill.size, fill.fp, fill.nRgs, fill.filledAt],
+            },
+        ];
     }
     async drop(keys) {
         if (keys.length === 0)

@@ -10,7 +10,7 @@
 // Watermarks aren't a query param — they're consumer-supplied (this worker
 // knows where its raw shards end). Pass a `watermarks` callback to compute
 // them lazily on each request, or precompute and pass the map directly.
-import { planQuery, planQueryFromIndex, stitch, } from 'pyrmts';
+import { FooterTooLarge, planQuery, planQueryFromIndex, stitch, } from 'pyrmts';
 export async function serveQuery(opts) {
     const { pyramid, request, cors } = opts;
     const url = new URL(request.url);
@@ -93,6 +93,13 @@ export async function serveQuery(opts) {
         };
     }
     catch (err) {
+        if (err instanceof FooterTooLarge) {
+            // Not the request's fault: a shard that should have been indexed when
+            // it was written wasn't. Retryable once a backfill indexes it.
+            const res = errorResponse(503, err.message, cors);
+            res.headers.set('retry-after', String(opts.footerRetryAfterSeconds ?? 60));
+            return res;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         return errorResponse(400, msg, cors);
     }

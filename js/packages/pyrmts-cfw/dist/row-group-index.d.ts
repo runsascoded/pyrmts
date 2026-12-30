@@ -1,4 +1,4 @@
-import { type IndexedFile, type RowGroupIndex, type RowGroupIndexPhase, type RowGroupQuery } from 'pyrmts';
+import { type IndexedFile, type RowGroupFill, type RowGroupIndex, type RowGroupIndexPhase, type RowGroupQuery } from 'pyrmts';
 import type { D1Like } from './d1.js';
 import type { SchemaObject } from './shard-index.js';
 type FileMetaData = IndexedFile['metadata'];
@@ -16,7 +16,7 @@ export interface D1RowGroupIndexOptions {
     /** Injectable clock (epoch ms) for `filled_at`. Default `Date.now`. */
     now?: () => number;
     /** Max bytes of row-group JSON bound to one INSERT (D1 caps a value at
-     * 2 MB). Default 512 KiB. */
+     * 2 MB). Default 512 KiB (`DEFAULT_FILL_CHUNK_BYTES`). */
     fillChunkBytes?: number;
     /** Max bytes of SQL in a lookup statement (D1 caps a statement at 100 KB).
      * Past it, a values filter's neighboring values are merged into ranges
@@ -42,6 +42,20 @@ export declare class D1RowGroupIndex implements RowGroupIndex {
     lookup(keys: readonly string[], query: RowGroupQuery): Promise<Map<string, IndexedFile>>;
     private loadSchemas;
     fill(key: string, file: IndexedFile): Promise<void>;
+    /** Write a fill built elsewhere (`rowGroupFill`, or pyrmts' Python writer),
+     * e.g. one a writer sent through a proxy. `shouldFill` doesn't apply; the
+     * writer decided. Throws when `fill.fp` isn't the schema's fingerprint. */
+    put(fill: RowGroupFill): Promise<void>;
+    /** A fill's statements, in order: the files row and row groups deleted,
+     * the schema inserted if new, the row groups inserted (one statement per
+     * `fill.rowGroups` element), the files row inserted. Run as one batch (D1
+     * runs a binding's batch as a transaction). Were they run one at a time,
+     * a reader would still never see a files row without all its row groups:
+     * the files row goes first and comes back last. */
+    fillStatements(fill: RowGroupFill): {
+        sql: string;
+        binds: unknown[];
+    }[];
     drop(keys: readonly string[]): Promise<void>;
     /** Drop the entries of up to `limit` keys no `shardsTable` row references
      * (shards superseded under content-addressed keys), then schemas no files

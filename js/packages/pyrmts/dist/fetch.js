@@ -7,7 +7,7 @@
 // the worker fetches only the relevant byte ranges; smaller payload +
 // smaller decode cost.
 import { parquetMetadataAsync, parquetReadObjects } from 'hyparquet';
-import { EtagConflict } from './types.js';
+import { EtagConflict, FooterTooLarge } from './types.js';
 const DEFAULT_INITIAL_FETCH_SIZE = 64 * 1024;
 // Read rows from a single parquet shard, optionally pruning row groups by
 // the bin column's statistics.
@@ -113,7 +113,7 @@ async function coldRead(storage, key, head, opts) {
         ? asyncBufferFromStorageTraced(storage, key, head.size, opts.trace, phaseRef, head.etag)
         : asyncBufferFromStorage(storage, key, head.size, head.etag);
     const initialFetchSize = opts?.initialFetchSize ?? DEFAULT_INITIAL_FETCH_SIZE;
-    const metadata = await parquetMetadataAsync(file, { initialFetchSize });
+    const metadata = await parquetMetadataAsync(opts?.maxFooterBytes === undefined ? file : await capFooter(file, key, initialFetchSize, opts.maxFooterBytes, opts.rowGroupIndex), { initialFetchSize });
     const cache = opts?.metadataCache;
     if (cache !== undefined && head.etag !== undefined) {
         cache.set(key, { etag: head.etag, size: head.size, metadata });
@@ -128,6 +128,32 @@ async function coldRead(storage, key, head, opts) {
     await filling;
     return rows;
 }
+// Read the tail `parquetMetadataAsync` would read first, and throw
+// `FooterTooLarge` if the footer length in its last 8 bytes is over `max`.
+// Otherwise return `file` with that tail prefetched, so the metadata read
+// doesn't fetch it again. A tail that isn't a parquet trailer is left to
+// `parquetMetadataAsync` to reject.
+async function capFooter(file, key, initialFetchSize, max, index) {
+    const size = file.byteLength;
+    const start = Math.max(0, size - initialFetchSize);
+    const tail = await file.slice(start, size);
+    if (tail.byteLength >= 8) {
+        const view = new DataView(tail);
+        const footerBytes = view.getUint32(tail.byteLength - 8, true);
+        if (view.getUint32(tail.byteLength - 4, true) === PAR1 && footerBytes > max) {
+            const e = new FooterTooLarge(key, footerBytes, max);
+            if (index !== undefined)
+                reportIndexError(index, e, 'footer-too-large', [key]);
+            throw e;
+        }
+    }
+    return {
+        byteLength: size,
+        slice: (s, e = size) => s >= start && e <= size ? tail.slice(s - start, e - start) : file.slice(s, e),
+    };
+}
+// "PAR1", little-endian.
+const PAR1 = 0x31524150;
 // Read a shard whose footer is already decoded: data ranges only, each with
 // `If-Match: etag` so a rewrite since the footer was cached fails loudly.
 async function readShard(storage, key, size, metadata, opts, etag) {

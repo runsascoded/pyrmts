@@ -40,6 +40,12 @@ export interface Storage {
 export declare class EtagConflict extends Error {
     constructor(message: string);
 }
+export declare class FooterTooLarge extends Error {
+    readonly key: string;
+    readonly footerBytes: number;
+    readonly maxFooterBytes: number;
+    constructor(key: string, footerBytes: number, maxFooterBytes: number);
+}
 export declare class NotSupported extends Error {
     constructor(message: string);
 }

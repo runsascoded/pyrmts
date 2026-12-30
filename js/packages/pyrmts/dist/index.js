@@ -1,6 +1,6 @@
 // pyrmts — multi-scale timeseries pyramids.
 // See ../../../../SPEC.md.
-export { EtagConflict, NotSupported, PlanLimitError } from './types.js';
+export { EtagConflict, FooterTooLarge, NotSupported, PlanLimitError } from './types.js';
 export { addSpan, binsInRange, ceilToSpan, floorToSpan, formatPeriod, maxShardSpanMs, nominalMs, parseDuration, shardPeriodsCovering, } from './axis.js';
 export { shardBuildableAt, sourceTierFor } from './cascade-source.js';
 export { DEFAULT_AUTO_MULTIPLIER, listShardsForPlan, planQuery, planQueryFromIndex, planQueryFromInventory, } from './planner.js';
@@ -8,7 +8,7 @@ export { getMonoid, stateColumns } from './monoids.js';
 export { stitch } from './stitch.js';
 export { pivotTallToHistogram } from './pivot.js';
 export { fetchShardData, fillFromStorage, parquetBackend } from './fetch.js';
-export { chunkRanges, compactChunks, fingerprint, indexEntry, memRowGroupIndex, schemaJson, syntheticMetadata, } from './row-group-index.js';
+export { chunkRanges, compactChunks, checkFooterThresholds, DEFAULT_FILL_CHUNK_BYTES, DEFAULT_INDEX_MIN_FOOTER_BYTES, fingerprint, indexEntry, memRowGroupIndex, rowGroupFill, schemaJson, syntheticMetadata, } from './row-group-index.js';
 export { validateLadders } from './ladder.js';
 export { CachedShardIndex, WATERMARK_KEY_SEPARATOR, decodeWatermarkKey, encodeWatermarkKey, matchesListShardsFilter, } from './shard-index.js';
 export { listExpectedShards, listMissingShards } from './gap-discovery.js';

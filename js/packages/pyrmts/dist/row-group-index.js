@@ -99,6 +99,57 @@ export function indexEntry(metadata, statsCols) {
     }
     return { schemaJson: schemaJson({ schema: metadata.schema, codecs }), rowGroups };
 }
+export const DEFAULT_FILL_CHUNK_BYTES = 512 * 1024;
+/** Footers at least this long are indexed when written (Python's
+ * `RowGroupIndexer`), unless a config's `rowGroupIndex.indexMinFooterBytes`
+ * says otherwise. A Worker parsing a footer builds an object graph ~10× its
+ * size. */
+export const DEFAULT_INDEX_MIN_FOOTER_BYTES = 1 << 20;
+/** The invariant between write and serve config: everything a reader
+ * refuses unindexed (`maxFooterBytes`) was required to be indexed when
+ * written (`indexMinFooterBytes`). Python's `check_footer_thresholds`. */
+export function checkFooterThresholds(indexMinFooterBytes, maxFooterBytes) {
+    if (maxFooterBytes !== undefined && indexMinFooterBytes > maxFooterBytes) {
+        throw new Error(`indexMinFooterBytes (${indexMinFooterBytes}) > maxFooterBytes (${maxFooterBytes}): ` +
+            `footers between them would be neither indexed when written nor parsed when read`);
+    }
+}
+/** Reduce `file`'s footer to the fill for `key` (null when it can't be
+ * indexed; see `indexEntry`). */
+export async function rowGroupFill(key, file, opts = {}) {
+    const entry = indexEntry(file.metadata, opts.statsCols);
+    if (entry === null)
+        return null;
+    const limit = opts.fillChunkBytes ?? DEFAULT_FILL_CHUNK_BYTES;
+    const rowGroups = [];
+    let chunk = [];
+    let bytes = 0;
+    const flush = () => {
+        if (chunk.length === 0)
+            return;
+        rowGroups.push(`[${chunk.join(',')}]`);
+        chunk = [];
+        bytes = 0;
+    };
+    for (const g of entry.rowGroups) {
+        const json = JSON.stringify([g.rg, g.rowStart, g.numRows, g.stats, g.chunks]);
+        if (bytes > 0 && bytes + json.length > limit)
+            flush();
+        chunk.push(json);
+        bytes += json.length + 1;
+    }
+    flush();
+    return {
+        key,
+        etag: file.etag,
+        size: file.size,
+        schema: entry.schemaJson,
+        fp: await fingerprint(entry.schemaJson),
+        nRgs: entry.rowGroups.length,
+        filledAt: (opts.now ?? Date.now)(),
+        rowGroups,
+    };
+}
 /** A `FileMetaData` over `rowGroups` (some of a shard's, in order), enough
  * for hyparquet to read them and for `fetchShardData` to prune them. Each
  * chunk's `data_page_offset` is its start, dictionary page included (the

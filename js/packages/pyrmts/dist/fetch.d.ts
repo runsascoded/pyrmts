@@ -6,6 +6,7 @@ export interface FetchOptions extends FetchOptionsBase {
     trace?: FetchTrace[];
     metadataCache?: MetadataCache;
     rowGroupIndex?: RowGroupIndex;
+    maxFooterBytes?: number;
 }
 /** A cached decoded footer plus what validates it. */
 export interface CachedMetadata {

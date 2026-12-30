@@ -31,7 +31,11 @@ export interface RowGroupIndex {
      * still succeeds. Default: errors are dropped. */
     onError?(e: unknown, phase: RowGroupIndexPhase, keys: readonly string[]): void;
 }
-export type RowGroupIndexPhase = 'lookup' | 'read' | 'fill' | 'drop';
+/** Where an index event happened: `lookup`, `read` (an index hit's data
+ * read), `fill` and `drop` are failures the read survived;
+ * `footer-too-large` is a read refused because the key wasn't indexed and
+ * its footer is over `maxFooterBytes` (the read throws `FooterTooLarge`). */
+export type RowGroupIndexPhase = 'lookup' | 'read' | 'fill' | 'drop' | 'footer-too-large';
 /** A row group's column chunks as byte ranges, in leaf order. A chunk starts
  * at its dictionary page when it has one, else at its first data page, and
  * spans `total_compressed_size`. Stored as `[start, len0, len1, …]` when each
@@ -75,6 +79,51 @@ export declare function chunkRanges(chunks: CompactChunks): [number, number][];
  * line up with the schema's leaves, or a column whose codec varies between
  * row groups. */
 export declare function indexEntry(metadata: FileMetaData, statsCols?: readonly string[]): IndexEntry | null;
+/** A fill, precomputed: what `D1RowGroupIndex` writes for one shard, as a
+ * payload a writer can build where the footer is (pyrmts' Python writer builds
+ * the identical payload, `pyrmts.row_group_index.row_group_fill`) and send to
+ * `D1RowGroupIndex.put`, directly or through a proxy. */
+export interface RowGroupFill {
+    key: string;
+    /** The object's etag, as the reader's storage reports it (R2: unquoted). */
+    etag: string;
+    size: number;
+    /** `schemaJson` of the shard's `IndexSchema`. */
+    schema: string;
+    /** `fingerprint(schema)`. */
+    fp: string;
+    /** Row groups in the shard. */
+    nRgs: number;
+    /** Epoch ms. */
+    filledAt: number;
+    /** The row groups, each `[rg, rowStart, numRows, stats, chunks]`, as JSON
+     * arrays of them: one INSERT each, each within about `fillChunkBytes`
+     * (or one row group, if that is longer). */
+    rowGroups: string[];
+}
+export interface RowGroupFillOptions {
+    /** Columns whose min/max are kept (default: every column). */
+    statsCols?: readonly string[];
+    /** Clock (epoch ms) for `filledAt`. Default `Date.now`. */
+    now?: () => number;
+    /** Max length of one `rowGroups` element (D1 caps a bound value at 2 MB).
+     * Default `DEFAULT_FILL_CHUNK_BYTES`. Measured in UTF-16 code units (JS
+     * string length); the stats are ASCII unless a value or column name isn't. */
+    fillChunkBytes?: number;
+}
+export declare const DEFAULT_FILL_CHUNK_BYTES: number;
+/** Footers at least this long are indexed when written (Python's
+ * `RowGroupIndexer`), unless a config's `rowGroupIndex.indexMinFooterBytes`
+ * says otherwise. A Worker parsing a footer builds an object graph ~10× its
+ * size. */
+export declare const DEFAULT_INDEX_MIN_FOOTER_BYTES: number;
+/** The invariant between write and serve config: everything a reader
+ * refuses unindexed (`maxFooterBytes`) was required to be indexed when
+ * written (`indexMinFooterBytes`). Python's `check_footer_thresholds`. */
+export declare function checkFooterThresholds(indexMinFooterBytes: number, maxFooterBytes: number | undefined): void;
+/** Reduce `file`'s footer to the fill for `key` (null when it can't be
+ * indexed; see `indexEntry`). */
+export declare function rowGroupFill(key: string, file: IndexedFile, opts?: RowGroupFillOptions): Promise<RowGroupFill | null>;
 /** A `FileMetaData` over `rowGroups` (some of a shard's, in order), enough
  * for hyparquet to read them and for `fetchShardData` to prune them. Each
  * chunk's `data_page_offset` is its start, dictionary page included (the

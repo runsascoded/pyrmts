@@ -10,6 +10,7 @@ export interface ServeOptions {
     tolerateMissingShards?: boolean;
     waitUntil?: (promise: Promise<unknown>) => void;
     cors?: boolean;
+    footerRetryAfterSeconds?: number;
 }
 export declare function serveQuery(opts: ServeOptions): Promise<Response>;
 //# sourceMappingURL=serve.d.ts.map

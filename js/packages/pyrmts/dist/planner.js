@@ -1,10 +1,10 @@
 // Pure query planner. Given a pyramid + viewport, choose an output tier and
 // emit a segmented plan describing which shards to read and where to
 // re-aggregate. No I/O.
-import { addSpan, binsInRange, fixedDurationMs, floorToSpan, nominalMs, parseDuration, shardPeriodsCovering } from './axis.js';
+import { addSpan, binsInRange, fixedDurationMs, floorToSpan, maxShardSpanMs, nominalMs, parseDuration, shardPeriodsCovering } from './axis.js';
 import { substituteKey, templateHasHash } from './keys.js';
 import { validateLadders } from './ladder.js';
-import { encodeWatermarkKey } from './shard-index.js';
+import { decodeWatermarkKey, encodeWatermarkKey } from './shard-index.js';
 import { PlanLimitError } from './types.js';
 export const DEFAULT_AUTO_MULTIPLIER = 50;
 // Cost enforcement (`specs/calendar-composition-and-query-limits.md` §3).
@@ -857,6 +857,25 @@ function fullyContainingRows(rows, atomStartMs, atomEndMs) {
     }
     return out;
 }
+function walkFrame(pyramid, input) {
+    const { from, to } = input.range;
+    const outputTier = pickTier(pyramid.tiers, from, to, input.binBudget);
+    const outputIdx = pyramid.tiers.indexOf(outputTier);
+    const smoothMode = input.smoothMode ?? 'centered';
+    const smoothing = input.smoothing !== undefined
+        ? resolveSmoothing(input.smoothing, outputTier.bin, from, to, smoothMode)
+        : null;
+    const { from: plannedFrom, to: plannedTo } = smoothing
+        ? extendForSmoothing(from, to, outputTier.bin, smoothing.smoothBinCount, smoothMode)
+        : { from, to };
+    return { outputTier, outputIdx, smoothMode, smoothing, plannedFrom, plannedTo };
+}
+// The walk's `earliestPerShard` gate: a row counts as covering only if its
+// `(tier, shardDur)` has no earliest instant past its start.
+function passesEarliestPerShard(tier, row, earliestPerShard) {
+    const eps = earliestPerShard[encodeWatermarkKey(tier.name, row.shardDur)];
+    return eps === undefined || eps.getTime() <= row.periodStart.getTime();
+}
 export function planQueryFromInventory(pyramid, input, registeredShards) {
     if (pyramid.axis !== 'time') {
         throw new Error(`planQueryFromInventory: axis '${pyramid.axis}' not yet implemented (only 'time')`);
@@ -874,17 +893,9 @@ export function planQueryFromInventory(pyramid, input, registeredShards) {
     if (input.targetBin !== undefined) {
         return planRaggedFromInventory(pyramid, input, input.targetBin, tierInventory);
     }
-    const outputTier = pickTier(pyramid.tiers, from, to, input.binBudget);
-    const outputIdx = pyramid.tiers.indexOf(outputTier);
+    const { outputTier, outputIdx, smoothMode, smoothing, plannedFrom, plannedTo } = walkFrame(pyramid, input);
     const earliest = effectiveEarliestWatermarks(pyramid.tiers, input.earliestWatermarks ?? {});
     const earliestPerShard = input.earliestPerShard ?? {};
-    const smoothMode = input.smoothMode ?? 'centered';
-    const smoothing = input.smoothing !== undefined
-        ? resolveSmoothing(input.smoothing, outputTier.bin, from, to, smoothMode)
-        : null;
-    const { from: plannedFrom, to: plannedTo } = smoothing
-        ? extendForSmoothing(from, to, outputTier.bin, smoothing.smoothBinCount, smoothMode)
-        : { from, to };
     const segments = [];
     let cursor = plannedFrom;
     walk: while (cursor.getTime() < plannedTo.getTime()) {
@@ -897,10 +908,7 @@ export function planQueryFromInventory(pyramid, input, registeredShards) {
             let covering = coveringRows(rows, cursorMs);
             if (covering.length === 0)
                 continue;
-            covering = covering.filter(row => {
-                const eps = earliestPerShard[encodeWatermarkKey(tier.name, row.shardDur)];
-                return eps === undefined || eps.getTime() <= row.periodStart.getTime();
-            });
+            covering = covering.filter(row => passesEarliestPerShard(tier, row, earliestPerShard));
             if (covering.length === 0)
                 continue;
             const chosen = pickBestCovering(covering, tier);
@@ -952,17 +960,8 @@ export function planQueryFromInventory(pyramid, input, registeredShards) {
             : null,
     }, segments.length, limits);
 }
-// Ragged-decomposition variant. Same shape as `planRagged` but the DP
-// only considers a tier-T atom `[cursor, cursor + tier.bin)` if a
-// registered shard at T fully contains it. Emitted segments carry the
-// covering shard's `key`; when a coalesced range spans multiple tiles,
-// each tile contributes one entry to `keys`.
-function planRaggedFromInventory(pyramid, input, targetBin, tierInventory) {
+function raggedFixedFrame(pyramid, input, targetBin) {
     const { from, to } = input.range;
-    const tParsed = parseDuration(targetBin);
-    if (tParsed.unit === 'mo' || tParsed.unit === 'y') {
-        return planRaggedCalendarFromInventory(pyramid, input, targetBin, tParsed, tierInventory);
-    }
     const limits = resolveLimits(pyramid, input);
     checkBins(binsInRange(from, to, targetBin), limits);
     const targetBinMs = fixedDurationMs(targetBin);
@@ -995,8 +994,25 @@ function planRaggedFromInventory(pyramid, input, targetBin, tierInventory) {
     const { from: plannedFrom, to: plannedTo } = smoothing
         ? extendForSmoothing(from, to, targetBin, smoothing.smoothBinCount, smoothMode)
         : { from, to };
-    const targetSpan = tParsed;
+    const targetSpan = parseDuration(targetBin);
     const firstBinStart = floorToSpan(plannedFrom, targetSpan);
+    return {
+        limits, eligibleTiers, targetBinMs, outputTier, smoothMode, smoothing,
+        plannedFrom, plannedTo, targetSpan, firstBinStart,
+    };
+}
+// Ragged-decomposition variant. Same shape as `planRagged` but the DP
+// only considers a tier-T atom `[cursor, cursor + tier.bin)` if a
+// registered shard at T fully contains it. Emitted segments carry the
+// covering shard's `key`; when a coalesced range spans multiple tiles,
+// each tile contributes one entry to `keys`.
+function planRaggedFromInventory(pyramid, input, targetBin, tierInventory) {
+    const { from, to } = input.range;
+    const tParsed = parseDuration(targetBin);
+    if (tParsed.unit === 'mo' || tParsed.unit === 'y') {
+        return planRaggedCalendarFromInventory(pyramid, input, targetBin, tierInventory);
+    }
+    const { limits, eligibleTiers, outputTier, smoothMode, smoothing, plannedTo, targetSpan, firstBinStart, } = raggedFixedFrame(pyramid, input, targetBin);
     const atoms = [];
     let binStart = firstBinStart;
     while (binStart < plannedTo) {
@@ -1127,18 +1143,7 @@ function inventoryRaggedSegment(tierInventory, range, targetBin) {
         reaggregate: !spanWidthEquals(range.tier.bin, targetBin),
     };
 }
-// Calendar-target ragged planner, inventory flavor. Same bin walk as
-// `planRaggedCalendar`, but coverage is decided by registered shards:
-//   - `exactTier` serves a bin when a registered shard fully contains it
-//     AND the tier's effective watermark seals the bin — registration is
-//     shard-granular (a half-filled `1y`-of-months shard registers with
-//     full-period bounds), so the watermark is what keeps the un-closed
-//     tip falling through to finer tiers.
-//   - Het-tiling tests each atom against registered tiles individually
-//     (registration isn't interval-monotone), recursing interior gaps to
-//     finer tiers; unregistered residue is dropped, mirroring the fixed
-//     inventory path's "unlisted is intentional".
-function planRaggedCalendarFromInventory(pyramid, input, targetBin, targetSpan, tierInventory) {
+function raggedCalendarFrame(pyramid, input, targetBin) {
     const { from, to } = input.range;
     const { exactTier, eligible } = calendarEligibleTiers(pyramid, targetBin, 'planQueryFromInventory');
     const limits = resolveLimits(pyramid, input);
@@ -1151,18 +1156,32 @@ function planRaggedCalendarFromInventory(pyramid, input, targetBin, targetSpan, 
         ? extendForSmoothing(from, to, targetBin, smoothing.smoothBinCount, smoothMode)
         : { from, to };
     const effective = effectiveLargestShardWatermarks(pyramid.tiers, input.watermarks ?? {}, plannedTo);
+    return {
+        exactTier, eligible, limits, smoothMode, smoothing, plannedFrom, plannedTo,
+        targetSpan: parseDuration(targetBin), effective,
+    };
+}
+// Whether the calendar walk serves bin `[a, b)` whole from `exactTier`.
+function calendarBinExact(frame, tierInventory, a, b) {
+    const { exactTier, effective } = frame;
+    if (exactTier === undefined)
+        return false;
+    const exactRows = tierInventory.get(exactTier.name);
+    return exactRows !== undefined
+        && effective[exactTier.name].getTime() >= b
+        && fullyContainingRows(exactRows, a, b).length > 0;
+}
+function planRaggedCalendarFromInventory(pyramid, input, targetBin, tierInventory) {
+    const { from, to } = input.range;
+    const frame = raggedCalendarFrame(pyramid, input, targetBin);
+    const { exactTier, eligible, limits, smoothMode, smoothing, plannedFrom, plannedTo, targetSpan, effective } = frame;
     const atoms = [];
     let binStart = floorToSpan(plannedFrom, targetSpan);
     while (binStart < plannedTo) {
         const binEnd = addSpan(binStart, targetSpan);
         const a = binStart.getTime();
         const b = binEnd.getTime();
-        const exactRows = exactTier !== undefined ? tierInventory.get(exactTier.name) : undefined;
-        const exactCovered = exactTier !== undefined
-            && exactRows !== undefined
-            && effective[exactTier.name].getTime() >= b
-            && fullyContainingRows(exactRows, a, b).length > 0;
-        if (exactCovered) {
+        if (calendarBinExact(frame, tierInventory, a, b)) {
             atoms.push({ tier: exactTier, absStartMs: a, absEndMs: b });
         }
         else {
@@ -1234,5 +1253,199 @@ function packCalendarInventory(tiers, tierInventory, startMs, endMs, tierIdx, ou
     }
     if (gapStart < endMs)
         packCalendarInventory(tiers, tierInventory, gapStart, endMs, tierIdx + 1, out);
+}
+// Most `listShards` calls one tier's gaps become; past this, gaps merge
+// across their smallest separations. Merging only adds rows.
+const MAX_RANGES_PER_TIER = 8;
+// The rows `planQueryFromInventory(pyramid, input, …)` can consult, from
+// `listShards` calls bounded per tier (`tier` + `range` + `maxPeriodMs`).
+export async function listShardsForPlan(shardIndex, pyramidName, pyramid, input, opts = {}) {
+    // The planner throws on these before it reads any inventory.
+    if (pyramid.axis !== 'time' || pyramid.tiers.length === 0 || input.range.to <= input.range.from) {
+        return [];
+    }
+    validateLadders(pyramid);
+    const list = tierLister(shardIndex, pyramidName, input.watermarks ?? {});
+    if (input.targetBin === undefined)
+        return listForWalk(pyramid, input, list, opts.tiersPerRound ?? 1);
+    const t = parseDuration(input.targetBin);
+    return t.unit === 'mo' || t.unit === 'y'
+        ? listForRaggedCalendar(pyramid, input, input.targetBin, list)
+        : listForRaggedFixed(pyramid, input, input.targetBin, list);
+}
+// `listShardsForPlan`, then `planQueryFromInventory`.
+export async function planQueryFromIndex(pyramid, input, shardIndex, pyramidName, opts = {}) {
+    const rows = await listShardsForPlan(shardIndex, pyramidName, pyramid, input, opts);
+    return planQueryFromInventory(pyramid, input, rows);
+}
+function tierLister(shardIndex, pyramidName, watermarks) {
+    return async (tier, gaps) => {
+        if (gaps.length === 0)
+            return [];
+        const maxPeriodMs = tierMaxPeriodMs(tier, watermarks);
+        const batches = await Promise.all(capRanges(gaps, MAX_RANGES_PER_TIER).map(([a, b]) => shardIndex.listShards(pyramidName, {
+            tier: tier.name,
+            range: { from: new Date(a), to: new Date(b) },
+            ...(maxPeriodMs !== undefined ? { maxPeriodMs } : {}),
+        })));
+        if (batches.length === 1)
+            return batches[0];
+        // A row spanning two ranges comes back from both.
+        const seen = new Set();
+        const out = [];
+        for (const batch of batches) {
+            for (const row of batch) {
+                const k = `${row.shardDur}@${row.periodStart.getTime()}`;
+                if (seen.has(k))
+                    continue;
+                seen.add(k);
+                out.push(row);
+            }
+        }
+        return out;
+    };
+}
+// The longest period a row of `tier` can span, over its ladder and every
+// `shardDur` recorded for it (the watermark keys), so rows of a rung since
+// dropped from the ladder stay inside the bound. `undefined` (unbounded)
+// if one of them isn't a time span.
+function tierMaxPeriodMs(tier, watermarks) {
+    const shards = [...tier.shards];
+    for (const key of Object.keys(watermarks)) {
+        const { tier: name, shardDur } = decodeWatermarkKey(key);
+        if (name === tier.name)
+            shards.push(shardDur);
+    }
+    let max = 0;
+    for (const shard of shards) {
+        const ms = maxShardSpanMs(shard);
+        if (ms === undefined)
+            return undefined;
+        if (ms > max)
+            max = ms;
+    }
+    return max;
+}
+// The walk consults tier `i` at a cursor only when no gated row of tiers
+// `outputIdx..i+1` covers it, so each tier is listed over (a superset of)
+// what the coarser ones leave uncovered.
+async function listForWalk(pyramid, input, list, tiersPerRound) {
+    if (!Number.isInteger(tiersPerRound) || tiersPerRound < 1) {
+        throw new Error(`listShardsForPlan: tiersPerRound must be a positive integer, got ${tiersPerRound}`);
+    }
+    const { outputIdx, plannedFrom, plannedTo } = walkFrame(pyramid, input);
+    const earliestPerShard = input.earliestPerShard ?? {};
+    const out = [];
+    let gaps = [[plannedFrom.getTime(), plannedTo.getTime()]];
+    for (let i = outputIdx; i >= 0 && gaps.length > 0;) {
+        // Coarsest first, the order the walk tries them.
+        const n = i === outputIdx ? 1 : tiersPerRound;
+        const round = pyramid.tiers.slice(Math.max(0, i - n + 1), i + 1).reverse();
+        i -= n;
+        const listed = await Promise.all(round.map(tier => list(tier, gaps)));
+        for (const [k, tier] of round.entries()) {
+            const rows = listed[k];
+            out.push(...rows);
+            gaps = subtractIntervals(gaps, rows
+                .filter(row => passesEarliestPerShard(tier, row, earliestPerShard))
+                .map(row => [row.periodStart.getTime(), row.periodEnd.getTime()]));
+        }
+    }
+    return out;
+}
+// A bin an exact-width tier fills packs as that one atom, whatever the
+// other tiers hold; only the other bins need them.
+async function listForRaggedFixed(pyramid, input, targetBin, list) {
+    const { eligibleTiers, targetBinMs, plannedTo, targetSpan, firstBinStart } = raggedFixedFrame(pyramid, input, targetBin);
+    const bins = binIntervals(firstBinStart, plannedTo, targetSpan);
+    const exact = eligibleTiers.filter(e => e.ms === targetBinMs);
+    const exactRows = (await Promise.all(exact.map(({ tier }) => list(tier, [hull(bins)])))).flat();
+    const inventory = buildTierInventory(exactRows);
+    const gaps = mergeIntervals(bins.filter(([a, b]) => !exact.some(({ tier, ms }) => {
+        if (a % ms !== 0)
+            return false;
+        const rows = inventory.get(tier.name);
+        return rows !== undefined && fullyContainingRows(rows, a, b).length > 0;
+    })));
+    const rest = eligibleTiers.filter(e => e.ms !== targetBinMs);
+    const restRows = await Promise.all(rest.map(({ tier }) => list(tier, gaps)));
+    return [...exactRows, ...restRows.flat()];
+}
+async function listForRaggedCalendar(pyramid, input, targetBin, list) {
+    const frame = raggedCalendarFrame(pyramid, input, targetBin);
+    const bins = binIntervals(floorToSpan(frame.plannedFrom, frame.targetSpan), frame.plannedTo, frame.targetSpan);
+    const exactRows = frame.exactTier === undefined ? [] : await list(frame.exactTier, [hull(bins)]);
+    const inventory = buildTierInventory(exactRows);
+    const gaps = mergeIntervals(bins.filter(([a, b]) => !calendarBinExact(frame, inventory, a, b)));
+    const restRows = await Promise.all(frame.eligible.map(g => list(g.tier, gaps)));
+    return [...exactRows, ...restRows.flat()];
+}
+// Target bins from `first` while they start before `plannedTo`; the last
+// may end past it, and the ragged planners pack it whole.
+function binIntervals(first, plannedTo, span) {
+    const out = [];
+    for (let t = first; t < plannedTo;) {
+        const next = addSpan(t, span);
+        out.push([t.getTime(), next.getTime()]);
+        t = next;
+    }
+    return out;
+}
+function hull(intervals) {
+    return [intervals[0][0], intervals[intervals.length - 1][1]];
+}
+// Sorted, disjoint union; touching intervals merge.
+function mergeIntervals(intervals) {
+    const sorted = [...intervals].sort((x, y) => x[0] - y[0]);
+    const out = [];
+    for (const [a, b] of sorted) {
+        const last = out[out.length - 1];
+        if (last !== undefined && a <= last[1]) {
+            if (b > last[1])
+                last[1] = b;
+        }
+        else {
+            out.push([a, b]);
+        }
+    }
+    return out;
+}
+// `gaps` (sorted, disjoint) minus the union of `covers`.
+function subtractIntervals(gaps, covers) {
+    const union = mergeIntervals(covers);
+    const out = [];
+    let j = 0;
+    for (const [a, b] of gaps) {
+        while (j < union.length && union[j][1] <= a)
+            j++;
+        let cur = a;
+        for (let k = j; k < union.length && union[k][0] < b && cur < b; k++) {
+            const [ca, cb] = union[k];
+            if (ca > cur)
+                out.push([cur, ca]);
+            if (cb > cur)
+                cur = cb;
+        }
+        if (cur < b)
+            out.push([cur, b]);
+    }
+    return out;
+}
+// At most `max` ranges covering `gaps` (sorted, disjoint), merging across
+// the smallest separations first.
+function capRanges(gaps, max) {
+    if (gaps.length <= max)
+        return gaps;
+    const seps = gaps.slice(1).map((g, k) => ({ i: k + 1, sep: g[0] - gaps[k][1] }));
+    seps.sort((x, y) => (x.sep - y.sep) || (x.i - y.i));
+    const merged = new Set(seps.slice(0, gaps.length - max).map(sep => sep.i));
+    const out = [];
+    for (const [i, [a, b]] of gaps.entries()) {
+        if (merged.has(i))
+            out[out.length - 1][1] = b;
+        else
+            out.push([a, b]);
+    }
+    return out;
 }
 //# sourceMappingURL=planner.js.map

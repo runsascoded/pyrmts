@@ -29,7 +29,7 @@
 // can clobber each other — match the spec's §Watermark index (b)
 // "writers serialized externally" constraint. Use `D1ShardIndex` for
 // concurrent writers.
-import { encodeWatermarkKey, } from './index.js';
+import { encodeWatermarkKey, matchesListShardsFilter, } from './index.js';
 const DEFAULT_KEY = (pyramidName) => `pyrmts/${pyramidName}/_manifest.json`;
 function resolveKey(manifestKey, pyramidName) {
     if (manifestKey === undefined)
@@ -143,16 +143,9 @@ export class ManifestShardIndex {
         const manifest = parseManifest(bytes);
         if (manifest === null || manifest.shards === undefined)
             return [];
-        const tierFilter = filter?.tier;
-        const rangeFromMs = filter?.range?.from.getTime();
-        const rangeToMs = filter?.range?.to.getTime();
         const out = [];
         for (const s of manifest.shards) {
-            if (tierFilter !== undefined && s.tier !== tierFilter)
-                continue;
-            if (rangeFromMs !== undefined && s.periodEnd <= rangeFromMs)
-                continue;
-            if (rangeToMs !== undefined && s.periodStart >= rangeToMs)
+            if (!matchesListShardsFilter(s, filter))
                 continue;
             out.push({
                 tier: s.tier,

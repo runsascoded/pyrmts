@@ -21,6 +21,20 @@ export function decodeWatermarkKey(key) {
         shardDur: key.slice(idx + 1),
     };
 }
+// The `ListShardsFilter` predicate, for impls that filter in memory.
+export function matchesListShardsFilter(row, filter) {
+    if (filter === undefined)
+        return true;
+    if (filter.tier !== undefined && row.tier !== filter.tier)
+        return false;
+    const range = filter.range;
+    if (range === undefined)
+        return true;
+    const toMs = range.to.getTime();
+    if (row.periodEnd <= range.from.getTime() || row.periodStart >= toMs)
+        return false;
+    return filter.maxPeriodMs === undefined || row.periodEnd < toMs + filter.maxPeriodMs;
+}
 // TTL cache around any `ShardIndex.getWatermarks`. `recordShard`
 // delegates and invalidates the pyramid's entry so the next read
 // reflects the just-written shard (eventual consistency within the

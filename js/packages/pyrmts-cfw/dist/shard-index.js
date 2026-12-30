@@ -53,8 +53,19 @@ export class D1ShardIndex {
         }
         if (filter?.range !== undefined) {
             // Intersect: period_end > range.from AND period_start < range.to.
-            clauses.push('period_end > ?', 'period_start < ?');
-            binds.push(filter.range.from.getTime(), filter.range.to.getTime());
+            // `maxPeriodMs` adds the redundant `period_end < to + maxPeriodMs`,
+            // which bounds the `(pyramid, tier, period_end)` seek at both ends;
+            // `period_start < to` is then a residual filter.
+            const fromMs = filter.range.from.getTime();
+            const toMs = filter.range.to.getTime();
+            clauses.push('period_end > ?');
+            binds.push(fromMs);
+            if (filter.maxPeriodMs !== undefined) {
+                clauses.push('period_end < ?');
+                binds.push(toMs + filter.maxPeriodMs);
+            }
+            clauses.push('period_start < ?');
+            binds.push(toMs);
         }
         const sql = `SELECT tier, shard_dur, period_start, period_end, key, written_at ` +
             `FROM ${quoteIdent(this.shardsTable)} WHERE ${clauses.join(' AND ')}`;
@@ -111,9 +122,14 @@ export class D1ShardIndex {
     // O(shards in pyramid) rows read per call, growing silently with history
     // (measured 857× amplification at 14.5K shards). `period_end > from` is
     // the selective predicate, and on a WITHOUT ROWID table the index entries
-    // carry the PK columns, so the index is near-covering. Cost: one extra
-    // index entry per `recordShard` — D1 bills writes per row, so a hot
-    // ingest path pays 1 additional row-write per shard recorded.
+    // carry the PK columns, so the index is near-covering.
+    //
+    // `(pyramid, tier, period_end)` serves the serving path's per-tier
+    // listing (`listShardsForPlan`): with `maxPeriodMs` it seeks
+    // `period_end` between both bounds, so a call reads about what it
+    // returns (`specs/bounded-list-shards.md`). Cost: each index is one more
+    // entry per `recordShard`, and D1 bills writes per row, so a hot ingest
+    // path pays 2 additional row-writes per shard recorded.
     //
     // All statements are `IF NOT EXISTS`, so re-running `schemaSql()` is the
     // migration path for deployments provisioned before the index existed.
@@ -167,6 +183,12 @@ export class D1ShardIndex {
                 sql: `CREATE INDEX IF NOT EXISTS ${quoteIdent(`${shardsTable}_period`)} ` +
                     `ON ${s} (pyramid, period_end)`,
                 columns: ['pyramid', 'period_end'],
+            }, {
+                name: `${shardsTable}_tier_period`,
+                kind: 'index',
+                sql: `CREATE INDEX IF NOT EXISTS ${quoteIdent(`${shardsTable}_tier_period`)} ` +
+                    `ON ${s} (pyramid, tier, period_end)`,
+                columns: ['pyramid', 'tier', 'period_end'],
             });
         }
         return out;

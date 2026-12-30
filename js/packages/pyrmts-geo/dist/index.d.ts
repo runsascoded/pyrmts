@@ -1,4 +1,4 @@
-export { filterCellsAndRes, filterCellsByCover, planGeoQuery, planGeoQueryFromInventory, } from './planner.js';
+export { filterCellsAndRes, filterCellsByCover, planGeoQuery, planGeoQueryFromIndex, planGeoQueryFromInventory, } from './planner.js';
 export type { BBox, GeoPlanSegment, GeoQueryPlan, PlanGeoQueryInput, } from './planner.js';
 export { serveGeoQuery } from './serve.js';
 export type { ServeGeoOptions } from './serve.js';

@@ -10,7 +10,7 @@
 //   cell_budget  max output cells (default 1024)
 //   <dim>=<v>    one per pyramid dim used in the key template
 import { stitch, } from 'pyrmts';
-import { filterCellsAndRes, planGeoQuery, planGeoQueryFromInventory } from './planner.js';
+import { filterCellsAndRes, planGeoQuery, planGeoQueryFromIndex } from './planner.js';
 import { getSpatialIndex } from './spatial-index.js';
 export async function serveGeoQuery(opts) {
     const { pyramid, request, cors } = opts;
@@ -77,10 +77,7 @@ export async function serveGeoQuery(opts) {
             if (opts.pyramidName === undefined) {
                 throw new Error('serveGeoQuery: pyramidName is required when shardIndex is set');
             }
-            const registered = await opts.shardIndex.listShards(opts.pyramidName, {
-                range: { from, to },
-            });
-            plan = planGeoQueryFromInventory(pyramid, planInput, registered);
+            plan = await planGeoQueryFromIndex(pyramid, planInput, opts.shardIndex, opts.pyramidName);
         }
         else {
             plan = planGeoQuery(pyramid, planInput);

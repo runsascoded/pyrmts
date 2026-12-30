@@ -1,6 +1,6 @@
 // pyrmts-geo — spatial extension for pyrmts.
 // See ../../../../SPEC.md.
-export { filterCellsAndRes, filterCellsByCover, planGeoQuery, planGeoQueryFromInventory, } from './planner.js';
+export { filterCellsAndRes, filterCellsByCover, planGeoQuery, planGeoQueryFromIndex, planGeoQueryFromInventory, } from './planner.js';
 export { serveGeoQuery } from './serve.js';
 export { buildGeoQueryUrl, fetchPyramidGeoQuery } from './query.js';
 // `h3Index` is deliberately NOT re-exported — it is a test-only backend,

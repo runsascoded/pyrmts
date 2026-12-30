@@ -28,7 +28,13 @@ export interface ListShardsFilter {
         from: Date;
         to: Date;
     };
+    maxPeriodMs?: number;
 }
+export declare function matchesListShardsFilter(row: {
+    tier: string;
+    periodStart: number;
+    periodEnd: number;
+}, filter: ListShardsFilter | undefined): boolean;
 export interface ShardIndex {
     getWatermarks(pyramidName: string): Promise<Map<string, Date>>;
     recordShard(input: RecordShardInput): Promise<void>;

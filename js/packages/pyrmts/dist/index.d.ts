@@ -2,11 +2,11 @@ export type { Axis, Bin, ColumnFilter, Dim, Duration, FetchOptionsBase, GetRange
 export { EtagConflict, NotSupported, PlanLimitError } from './types.js';
 export type { PlanLimits } from './types.js';
 export type { PyramidCoverRung, PyramidCoverSegment, PyramidCoverStatus, PyramidTierCoverStatus, } from './cover-status.js';
-export { addSpan, binsInRange, ceilToSpan, floorToSpan, formatPeriod, nominalMs, parseDuration, shardPeriodsCovering, } from './axis.js';
+export { addSpan, binsInRange, ceilToSpan, floorToSpan, formatPeriod, maxShardSpanMs, nominalMs, parseDuration, shardPeriodsCovering, } from './axis.js';
 export { shardBuildableAt, sourceTierFor } from './cascade-source.js';
 export type { ParsedTimeSpan } from './axis.js';
-export { DEFAULT_AUTO_MULTIPLIER, planQuery, planQueryFromInventory } from './planner.js';
-export type { PlanQueryInput, PlanSegment, QueryPlan, SmoothMode, SmoothingSpec, } from './planner.js';
+export { DEFAULT_AUTO_MULTIPLIER, listShardsForPlan, planQuery, planQueryFromIndex, planQueryFromInventory, } from './planner.js';
+export type { ListShardsForPlanOptions, PlanQueryInput, PlanSegment, QueryPlan, SmoothMode, SmoothingSpec, } from './planner.js';
 export { getMonoid, stateColumns } from './monoids.js';
 export type { Monoid } from './monoids.js';
 export { stitch } from './stitch.js';
@@ -19,7 +19,7 @@ export { chunkRanges, compactChunks, fingerprint, indexEntry, memRowGroupIndex, 
 export type { CompactChunks, IndexEntry, IndexSchema, IndexedFile, IndexedRowGroup, MemRowGroupIndexOptions, RowGroupIndex, RowGroupIndexPhase, RowGroupQuery, StatValue, } from './row-group-index.js';
 export { validateLadders } from './ladder.js';
 export type { ValidatedTierLadder } from './ladder.js';
-export { CachedShardIndex, WATERMARK_KEY_SEPARATOR, decodeWatermarkKey, encodeWatermarkKey, } from './shard-index.js';
+export { CachedShardIndex, WATERMARK_KEY_SEPARATOR, decodeWatermarkKey, encodeWatermarkKey, matchesListShardsFilter, } from './shard-index.js';
 export type { CachedShardIndexOptions, DecodedWatermarkKey, ListShardsFilter, RecordShardInput, RecordedShard, ShardIndex, } from './shard-index.js';
 export { listExpectedShards, listMissingShards } from './gap-discovery.js';
 export type { ExpectedShard } from './gap-discovery.js';

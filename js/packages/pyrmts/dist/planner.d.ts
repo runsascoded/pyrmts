@@ -1,4 +1,4 @@
-import { type RecordedShard } from './shard-index.js';
+import { type RecordedShard, type ShardIndex } from './shard-index.js';
 import { type Bin, type Duration, type PlanLimits, type Pyramid, type Shard, type Tier } from './types.js';
 export type SmoothMode = 'centered' | 'trailing';
 export type SmoothingSpec = Duration | {
@@ -48,4 +48,9 @@ export interface QueryPlan {
 }
 export declare function planQuery(pyramid: Pyramid, input: PlanQueryInput): QueryPlan;
 export declare function planQueryFromInventory(pyramid: Pyramid, input: PlanQueryInput, registeredShards: RecordedShard[]): QueryPlan;
+export interface ListShardsForPlanOptions {
+    tiersPerRound?: number;
+}
+export declare function listShardsForPlan(shardIndex: ShardIndex, pyramidName: string, pyramid: Pyramid, input: PlanQueryInput, opts?: ListShardsForPlanOptions): Promise<RecordedShard[]>;
+export declare function planQueryFromIndex(pyramid: Pyramid, input: PlanQueryInput, shardIndex: ShardIndex, pyramidName: string, opts?: ListShardsForPlanOptions): Promise<QueryPlan>;
 //# sourceMappingURL=planner.d.ts.map

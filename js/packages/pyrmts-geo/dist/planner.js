@@ -10,7 +10,7 @@
 //
 // The planner consumes `Pyramid.geo` via the `SpatialIndex` abstraction
 // (`spatial-index.ts`); pyramids must set `geo.index` explicitly.
-import { planQuery, planQueryFromInventory, } from 'pyrmts';
+import { listShardsForPlan, planQuery, planQueryFromInventory, } from 'pyrmts';
 import { getSpatialIndex } from './spatial-index.js';
 export function planGeoQuery(pyramid, input) {
     if (pyramid.geo === undefined) {
@@ -81,37 +81,10 @@ export function planGeoQuery(pyramid, input) {
 // `planGeoQuery` otherwise. See
 // `specs/done/inventory-driven-read-walk.md`.
 export function planGeoQueryFromInventory(pyramid, input, registeredShards) {
-    if (pyramid.geo === undefined) {
-        throw new Error('planGeoQueryFromInventory: pyramid has no `geo` config (use planQueryFromInventory for time-only)');
-    }
+    checkGeoInventoryInput(pyramid, input);
     const resolutions = pyramid.geo.resolutions;
-    if (resolutions.length === 0) {
-        throw new Error('planGeoQueryFromInventory: pyramid.geo.resolutions is empty');
-    }
-    const haveBBox = input.bbox !== undefined;
-    const haveCells = input.outputCells !== undefined;
-    if (!haveBBox && !haveCells) {
-        throw new Error('planGeoQueryFromInventory: pass either `bbox` or `outputCells`');
-    }
-    if (haveBBox && haveCells) {
-        throw new Error('planGeoQueryFromInventory: pass `bbox` xor `outputCells`, not both');
-    }
-    if (haveBBox && input.cellBudget === undefined) {
-        throw new Error('planGeoQueryFromInventory: `cellBudget` required when `bbox` is provided');
-    }
     const index = getSpatialIndex(pyramid);
-    const timePlan = planQueryFromInventory(pyramid, {
-        range: input.range,
-        binBudget: input.binBudget,
-        ...(input.watermarks !== undefined ? { watermarks: input.watermarks } : {}),
-        ...(input.earliestWatermarks !== undefined ? { earliestWatermarks: input.earliestWatermarks } : {}),
-        ...(input.earliestPerShard !== undefined ? { earliestPerShard: input.earliestPerShard } : {}),
-        ...(input.filter !== undefined ? { filter: input.filter } : {}),
-        ...(input.targetBin !== undefined ? { targetBin: input.targetBin } : {}),
-        ...(input.limits !== undefined ? { limits: input.limits } : {}),
-        ...(input.smoothing !== undefined ? { smoothing: input.smoothing } : {}),
-        ...(input.smoothMode !== undefined ? { smoothMode: input.smoothMode } : {}),
-    }, registeredShards);
+    const timePlan = planQueryFromInventory(pyramid, geoTimeInput(input), registeredShards);
     const { outputRes, outputCells } = input.outputCells !== undefined
         ? { outputRes: input.outputCells.res, outputCells: [...input.outputCells.cells] }
         : pickResolution(index, input.bbox, resolutions, input.cellBudget);
@@ -134,6 +107,47 @@ export function planGeoQueryFromInventory(pyramid, input, registeredShards) {
         visibleRange: timePlan.visibleRange,
         smoothing: timePlan.smoothing,
         atomCount: timePlan.atomCount,
+    };
+}
+// `listShardsForPlan` for the time plan underneath, then
+// `planGeoQueryFromInventory`. The geo inputs are checked before listing.
+export async function planGeoQueryFromIndex(pyramid, input, shardIndex, pyramidName, opts = {}) {
+    checkGeoInventoryInput(pyramid, input);
+    const rows = await listShardsForPlan(shardIndex, pyramidName, pyramid, geoTimeInput(input), opts);
+    return planGeoQueryFromInventory(pyramid, input, rows);
+}
+function checkGeoInventoryInput(pyramid, input) {
+    if (pyramid.geo === undefined) {
+        throw new Error('planGeoQueryFromInventory: pyramid has no `geo` config (use planQueryFromInventory for time-only)');
+    }
+    if (pyramid.geo.resolutions.length === 0) {
+        throw new Error('planGeoQueryFromInventory: pyramid.geo.resolutions is empty');
+    }
+    const haveBBox = input.bbox !== undefined;
+    const haveCells = input.outputCells !== undefined;
+    if (!haveBBox && !haveCells) {
+        throw new Error('planGeoQueryFromInventory: pass either `bbox` or `outputCells`');
+    }
+    if (haveBBox && haveCells) {
+        throw new Error('planGeoQueryFromInventory: pass `bbox` xor `outputCells`, not both');
+    }
+    if (haveBBox && input.cellBudget === undefined) {
+        throw new Error('planGeoQueryFromInventory: `cellBudget` required when `bbox` is provided');
+    }
+}
+// The time-axis input underneath a geo query.
+function geoTimeInput(input) {
+    return {
+        range: input.range,
+        binBudget: input.binBudget,
+        ...(input.watermarks !== undefined ? { watermarks: input.watermarks } : {}),
+        ...(input.earliestWatermarks !== undefined ? { earliestWatermarks: input.earliestWatermarks } : {}),
+        ...(input.earliestPerShard !== undefined ? { earliestPerShard: input.earliestPerShard } : {}),
+        ...(input.filter !== undefined ? { filter: input.filter } : {}),
+        ...(input.targetBin !== undefined ? { targetBin: input.targetBin } : {}),
+        ...(input.limits !== undefined ? { limits: input.limits } : {}),
+        ...(input.smoothing !== undefined ? { smoothing: input.smoothing } : {}),
+        ...(input.smoothMode !== undefined ? { smoothMode: input.smoothMode } : {}),
     };
 }
 function pickResolution(index, bbox, resolutions, cellBudget) {

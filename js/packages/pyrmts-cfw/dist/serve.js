@@ -10,7 +10,7 @@
 // Watermarks aren't a query param — they're consumer-supplied (this worker
 // knows where its raw shards end). Pass a `watermarks` callback to compute
 // them lazily on each request, or precompute and pass the map directly.
-import { planQuery, planQueryFromInventory, stitch, } from 'pyrmts';
+import { planQuery, planQueryFromIndex, stitch, } from 'pyrmts';
 export async function serveQuery(opts) {
     const { pyramid, request, cors } = opts;
     const url = new URL(request.url);
@@ -62,10 +62,7 @@ export async function serveQuery(opts) {
             if (opts.pyramidName === undefined) {
                 throw new Error('serveQuery: pyramidName is required when shardIndex is set');
             }
-            const registered = await opts.shardIndex.listShards(opts.pyramidName, {
-                range: { from, to },
-            });
-            plan = planQueryFromInventory(pyramid, planInput, registered);
+            plan = await planQueryFromIndex(pyramid, planInput, opts.shardIndex, opts.pyramidName);
         }
         else {
             plan = planQuery(pyramid, planInput);

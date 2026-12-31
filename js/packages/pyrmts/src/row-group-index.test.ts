@@ -9,9 +9,13 @@ import { fetchShardData, fillFromStorage, parquetBackend, type FetchOptions, typ
 import {
   chunkRanges,
   compactChunks,
+  fences,
   indexEntry,
+  MIN_FENCE_RGS,
   memRowGroupIndex,
+  type IndexedRowGroup,
   type IndexSchema,
+  type StatValue,
   type RowGroupIndex,
   type RowGroupIndexPhase,
 } from './row-group-index.js'
@@ -169,6 +173,62 @@ describe('indexEntry', () => {
     expect(chunkRanges([[4, 10], [20, 5], [25, 7]])).toEqual([[4, 10], [20, 5], [25, 7]])
     expect(compactChunks([])).toEqual([])
     expect(chunkRanges([])).toEqual([])
+  })
+})
+
+describe('fences', () => {
+  // Row groups with `col`'s stats `[min, max]` (undefined: no stats).
+  const groups = (col: string, stats: ([StatValue, StatValue] | undefined)[]): IndexedRowGroup[] =>
+    stats.map((s, rg) => ({ rg, rowStart: rg, numRows: 1, stats: s === undefined ? {} : { [col]: s }, chunks: [] }))
+  const ascending = (n: number): [number, number][] => Array.from({ length: n }, (_, i) => [2 * i, 2 * i + 1])
+
+  test('a sorted column: one fence per row group, its min', () => {
+    expect(fences(groups('c', ascending(8)))).toEqual(Array.from({ length: 8 }, (_, rg) => ['c', rg, 2 * rg]))
+  })
+
+  test(`fewer than ${MIN_FENCE_RGS} row groups: none`, () => {
+    expect(fences(groups('c', ascending(MIN_FENCE_RGS - 1)))).toEqual([])
+  })
+
+  test('a value spanning row groups (max = next min) is sorted; overlapping row groups aren\'t', () => {
+    const touching: [number, number][] = [[0, 5], [5, 5], [5, 9], ...ascending(8).slice(3).map(([a, b]): [number, number] => [a + 10, b + 10])]
+    expect(fences(groups('c', touching)).map(([, , lo]) => lo)).toEqual([0, 5, 5, 16, 18, 20, 22, 24])
+    const overlapping = touching.map(([a, b], i): [number, number] => i === 1 ? [5, 6] : i === 2 ? [5.5, 9] : [a, b])
+    expect(fences(groups('c', overlapping))).toEqual([])
+  })
+
+  test('numbers compare numerically, integers and reals alike', () => {
+    const stats: [number, number][] = [[-1e21, -1], [-0.5, 0], [0, 0.5], [1, 1.5], [2, 9], [9.5, 10], [11, 1e20], [1e21, 1e300]]
+    expect(fences(groups('c', stats)).map(([, , lo]) => lo)).toEqual(stats.map(([a]) => a))
+  })
+
+  test('strings compare by UTF-8 bytes, not UTF-16 code units', () => {
+    // '\uffff' < '😀' in UTF-8 (EF BF BF < F0 9F 98 80), > in UTF-16 (FFFF > D83D).
+    const stats: [string, string][] = [['a', 'b'], ['b', 'c'], ['c', 'z'], ['z', 'é'], ['é', '☃'], ['☃', '\uffff'], ['\uffff', '😀'], ['😀', '😀']]
+    expect(fences(groups('c', stats)).map(([, , lo]) => lo)).toEqual(stats.map(([a]) => a))
+    expect(fences(groups('c', stats.map(([a, b]) => [b, a]).reverse() as [string, string][]))).toEqual([])
+  })
+
+  test('a row group without stats, a min above its max, or mixed types: not fenced', () => {
+    const missing: ([number, number] | undefined)[] = ascending(8)
+    missing[3] = undefined
+    expect(fences(groups('c', missing))).toEqual([])
+    const inverted = ascending(8)
+    inverted[3] = [7, 6]
+    expect(fences(groups('c', inverted))).toEqual([])
+    const mixed: [StatValue, StatValue][] = ascending(8)
+    mixed[7] = ['14', '15']
+    expect(fences(groups('c', mixed))).toEqual([])
+  })
+
+  test('each sorted column, in stats key order', () => {
+    const rgs = Array.from({ length: 8 }, (_, rg): IndexedRowGroup => ({
+      rg, rowStart: rg, numRows: 1, chunks: [],
+      stats: { b: [`k${rg}`, `k${rg}`], a: [0, 100], c: [rg, rg] },
+    }))
+    expect(fences(rgs).map(([col, rg]) => `${col}${rg}`).join(' ')).toEqual(
+      'b0 b1 b2 b3 b4 b5 b6 b7 c0 c1 c2 c3 c4 c5 c6 c7',
+    )
   })
 })
 

@@ -6,11 +6,13 @@
   "schemaSql": [
     "CREATE TABLE IF NOT EXISTS \"pyramid_rg_files\" (\n  scope TEXT NOT NULL,\n  key TEXT NOT NULL,\n  etag TEXT NOT NULL,\n  size INTEGER NOT NULL,\n  schema_fp TEXT NOT NULL,\n  n_rgs INTEGER NOT NULL,\n  filled_at INTEGER NOT NULL,\n  PRIMARY KEY (scope, key)\n) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS \"pyramid_rg_schemas\" (\n  fp TEXT NOT NULL PRIMARY KEY,\n  schema TEXT NOT NULL\n) WITHOUT ROWID",
-    "CREATE TABLE IF NOT EXISTS \"pyramid_row_groups\" (\n  scope TEXT NOT NULL,\n  key TEXT NOT NULL,\n  rg INTEGER NOT NULL,\n  row_start INTEGER NOT NULL,\n  num_rows INTEGER NOT NULL,\n  stats TEXT NOT NULL,\n  chunks TEXT NOT NULL,\n  PRIMARY KEY (scope, key, rg)\n) WITHOUT ROWID"
+    "CREATE TABLE IF NOT EXISTS \"pyramid_row_groups\" (\n  scope TEXT NOT NULL,\n  key TEXT NOT NULL,\n  rg INTEGER NOT NULL,\n  row_start INTEGER NOT NULL,\n  num_rows INTEGER NOT NULL,\n  stats TEXT NOT NULL,\n  chunks TEXT NOT NULL,\n  PRIMARY KEY (scope, key, rg)\n) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS \"pyramid_rg_fences\" (\n  scope TEXT NOT NULL,\n  key TEXT NOT NULL,\n  etag TEXT NOT NULL,\n  col TEXT NOT NULL,\n  lo NOT NULL,\n  rg INTEGER NOT NULL,\n  PRIMARY KEY (scope, key, etag, col, lo, rg)\n) WITHOUT ROWID"
   ],
   "cases": [
     {
       "name": "every column",
+      "fixture": "fixture.parquet",
       "opts": {},
       "fill": {
         "key": "avail/1d/256d/2026-01-01.parquet",
@@ -34,6 +36,13 @@
         },
         {
           "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet"
@@ -70,6 +79,7 @@
     },
     {
       "name": "statsCols",
+      "fixture": "fixture.parquet",
       "opts": {
         "statsCols": [
           "dt",
@@ -99,6 +109,13 @@
         },
         {
           "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet"
@@ -135,6 +152,7 @@
     },
     {
       "name": "small fillChunkBytes",
+      "fixture": "fixture.parquet",
       "opts": {
         "fillChunkBytes": 600
       },
@@ -162,6 +180,13 @@
         },
         {
           "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet"
@@ -214,6 +239,7 @@
     },
     {
       "name": "fillChunkBytes in UTF-16 units",
+      "fixture": "fixture.parquet",
       "opts": {
         "fillChunkBytes": 621
       },
@@ -240,6 +266,13 @@
         },
         {
           "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet"
@@ -277,6 +310,296 @@
             7766,
             "08c753a1b779f131",
             3,
+            1767225600000
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sorted",
+      "fixture": "sorted.parquet",
+      "opts": {},
+      "fill": {
+        "key": "avail/1d/256d/2026-01-01.parquet",
+        "etag": "0123456789abcdef0123456789abcdef",
+        "size": 10074,
+        "schema": "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":5},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"eq\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"gap\"}],\"codecs\":[\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}",
+        "fp": "d68162dd61746e67",
+        "nRgs": 10,
+        "filledAt": 1767225600000,
+        "rowGroups": [
+          "[[0,0,4,{\"cell\":[\"89c24\",\"89c25\"],\"dt\":[1767225600000,1767232800000],\"n\":[0,1.5],\"eq\":[\"x\",\"x\"],\"gap\":[0,3]},[4,82,115,111,61,115]],[1,4,4,{\"cell\":[\"89c25\",\"b\"],\"dt\":[1767225600000,1767232800000],\"n\":[2,3.5],\"eq\":[\"x\",\"x\"],\"gap\":[4,7]},[488,80,115,113,61,117]],[2,8,4,{\"cell\":[\"c\",\"f\"],\"dt\":[1767225600000,1767232800000],\"n\":[4,5.5],\"eq\":[\"x\",\"x\"],\"gap\":[8,11]},[974,77,115,115,61,117]],[3,12,4,{\"cell\":[\"g\",\"j\"],\"dt\":[1767225600000,1767232800000],\"n\":[6,7.5],\"eq\":[\"x\",\"x\"]},[1459,77,115,115,61,45]],[4,16,4,{\"cell\":[\"k\",\"n\"],\"dt\":[1767225600000,1767232800000],\"n\":[8,9.5],\"eq\":[\"x\",\"x\"],\"gap\":[16,19]},[1872,77,115,115,61,117]],[5,20,4,{\"cell\":[\"o\",\"r\"],\"dt\":[1767225600000,1767232800000],\"n\":[10,11.5],\"eq\":[\"x\",\"x\"],\"gap\":[20,23]},[2357,77,115,115,61,117]],[6,24,4,{\"cell\":[\"s:3617.07\",\"zz\"],\"dt\":[1767225600000,1767232800000],\"n\":[12,13.5],\"eq\":[\"x\",\"x\"],\"gap\":[24,27]},[2842,95,115,115,61,117]],[7,28,4,{\"cell\":[\"é\",\"☃☃\"],\"dt\":[1767225600000,1767232800000],\"n\":[14,15.5],\"eq\":[\"x\",\"x\"],\"gap\":[28,31]},[3345,90,115,115,61,117]],[8,32,4,{\"cell\":[\"￿\",\"￿a\"],\"dt\":[1767225600000,1767232800000],\"n\":[16,17.5],\"eq\":[\"x\",\"x\"],\"gap\":[32,35]},[3843,76,115,115,61,117]],[9,36,4,{\"cell\":[\"😀\",\"😀b\"],\"dt\":[1767225600000,1767232800000],\"n\":[18,19.5],\"eq\":[\"x\",\"x\"],\"gap\":[36,39]},[4327,86,115,115,61,117]]]"
+        ],
+        "fences": [
+          "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18],[\"eq\",0,\"x\"],[\"eq\",1,\"x\"],[\"eq\",2,\"x\"],[\"eq\",3,\"x\"],[\"eq\",4,\"x\"],[\"eq\",5,\"x\"],[\"eq\",6,\"x\"],[\"eq\",7,\"x\"],[\"eq\",8,\"x\"],[\"eq\",9,\"x\"]]"
+        ]
+      },
+      "statements": [
+        {
+          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
+          "binds": [
+            "d68162dd61746e67",
+            "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":5},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"eq\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"gap\"}],\"codecs\":[\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[0,0,4,{\"cell\":[\"89c24\",\"89c25\"],\"dt\":[1767225600000,1767232800000],\"n\":[0,1.5],\"eq\":[\"x\",\"x\"],\"gap\":[0,3]},[4,82,115,111,61,115]],[1,4,4,{\"cell\":[\"89c25\",\"b\"],\"dt\":[1767225600000,1767232800000],\"n\":[2,3.5],\"eq\":[\"x\",\"x\"],\"gap\":[4,7]},[488,80,115,113,61,117]],[2,8,4,{\"cell\":[\"c\",\"f\"],\"dt\":[1767225600000,1767232800000],\"n\":[4,5.5],\"eq\":[\"x\",\"x\"],\"gap\":[8,11]},[974,77,115,115,61,117]],[3,12,4,{\"cell\":[\"g\",\"j\"],\"dt\":[1767225600000,1767232800000],\"n\":[6,7.5],\"eq\":[\"x\",\"x\"]},[1459,77,115,115,61,45]],[4,16,4,{\"cell\":[\"k\",\"n\"],\"dt\":[1767225600000,1767232800000],\"n\":[8,9.5],\"eq\":[\"x\",\"x\"],\"gap\":[16,19]},[1872,77,115,115,61,117]],[5,20,4,{\"cell\":[\"o\",\"r\"],\"dt\":[1767225600000,1767232800000],\"n\":[10,11.5],\"eq\":[\"x\",\"x\"],\"gap\":[20,23]},[2357,77,115,115,61,117]],[6,24,4,{\"cell\":[\"s:3617.07\",\"zz\"],\"dt\":[1767225600000,1767232800000],\"n\":[12,13.5],\"eq\":[\"x\",\"x\"],\"gap\":[24,27]},[2842,95,115,115,61,117]],[7,28,4,{\"cell\":[\"é\",\"☃☃\"],\"dt\":[1767225600000,1767232800000],\"n\":[14,15.5],\"eq\":[\"x\",\"x\"],\"gap\":[28,31]},[3345,90,115,115,61,117]],[8,32,4,{\"cell\":[\"￿\",\"￿a\"],\"dt\":[1767225600000,1767232800000],\"n\":[16,17.5],\"eq\":[\"x\",\"x\"],\"gap\":[32,35]},[3843,76,115,115,61,117]],[9,36,4,{\"cell\":[\"😀\",\"😀b\"],\"dt\":[1767225600000,1767232800000],\"n\":[18,19.5],\"eq\":[\"x\",\"x\"],\"gap\":[36,39]},[4327,86,115,115,61,117]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18],[\"eq\",0,\"x\"],[\"eq\",1,\"x\"],[\"eq\",2,\"x\"],[\"eq\",3,\"x\"],[\"eq\",4,\"x\"],[\"eq\",5,\"x\"],[\"eq\",6,\"x\"],[\"eq\",7,\"x\"],[\"eq\",8,\"x\"],[\"eq\",9,\"x\"]]"
+          ]
+        },
+        {
+          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            10074,
+            "d68162dd61746e67",
+            10,
+            1767225600000
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sorted, statsCols",
+      "fixture": "sorted.parquet",
+      "opts": {
+        "statsCols": [
+          "cell",
+          "n"
+        ]
+      },
+      "fill": {
+        "key": "avail/1d/256d/2026-01-01.parquet",
+        "etag": "0123456789abcdef0123456789abcdef",
+        "size": 10074,
+        "schema": "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":5},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"eq\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"gap\"}],\"codecs\":[\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}",
+        "fp": "d68162dd61746e67",
+        "nRgs": 10,
+        "filledAt": 1767225600000,
+        "rowGroups": [
+          "[[0,0,4,{\"cell\":[\"89c24\",\"89c25\"],\"n\":[0,1.5]},[4,82,115,111,61,115]],[1,4,4,{\"cell\":[\"89c25\",\"b\"],\"n\":[2,3.5]},[488,80,115,113,61,117]],[2,8,4,{\"cell\":[\"c\",\"f\"],\"n\":[4,5.5]},[974,77,115,115,61,117]],[3,12,4,{\"cell\":[\"g\",\"j\"],\"n\":[6,7.5]},[1459,77,115,115,61,45]],[4,16,4,{\"cell\":[\"k\",\"n\"],\"n\":[8,9.5]},[1872,77,115,115,61,117]],[5,20,4,{\"cell\":[\"o\",\"r\"],\"n\":[10,11.5]},[2357,77,115,115,61,117]],[6,24,4,{\"cell\":[\"s:3617.07\",\"zz\"],\"n\":[12,13.5]},[2842,95,115,115,61,117]],[7,28,4,{\"cell\":[\"é\",\"☃☃\"],\"n\":[14,15.5]},[3345,90,115,115,61,117]],[8,32,4,{\"cell\":[\"￿\",\"￿a\"],\"n\":[16,17.5]},[3843,76,115,115,61,117]],[9,36,4,{\"cell\":[\"😀\",\"😀b\"],\"n\":[18,19.5]},[4327,86,115,115,61,117]]]"
+        ],
+        "fences": [
+          "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18]]"
+        ]
+      },
+      "statements": [
+        {
+          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
+          "binds": [
+            "d68162dd61746e67",
+            "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":5},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"eq\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"gap\"}],\"codecs\":[\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[0,0,4,{\"cell\":[\"89c24\",\"89c25\"],\"n\":[0,1.5]},[4,82,115,111,61,115]],[1,4,4,{\"cell\":[\"89c25\",\"b\"],\"n\":[2,3.5]},[488,80,115,113,61,117]],[2,8,4,{\"cell\":[\"c\",\"f\"],\"n\":[4,5.5]},[974,77,115,115,61,117]],[3,12,4,{\"cell\":[\"g\",\"j\"],\"n\":[6,7.5]},[1459,77,115,115,61,45]],[4,16,4,{\"cell\":[\"k\",\"n\"],\"n\":[8,9.5]},[1872,77,115,115,61,117]],[5,20,4,{\"cell\":[\"o\",\"r\"],\"n\":[10,11.5]},[2357,77,115,115,61,117]],[6,24,4,{\"cell\":[\"s:3617.07\",\"zz\"],\"n\":[12,13.5]},[2842,95,115,115,61,117]],[7,28,4,{\"cell\":[\"é\",\"☃☃\"],\"n\":[14,15.5]},[3345,90,115,115,61,117]],[8,32,4,{\"cell\":[\"￿\",\"￿a\"],\"n\":[16,17.5]},[3843,76,115,115,61,117]],[9,36,4,{\"cell\":[\"😀\",\"😀b\"],\"n\":[18,19.5]},[4327,86,115,115,61,117]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18]]"
+          ]
+        },
+        {
+          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            10074,
+            "d68162dd61746e67",
+            10,
+            1767225600000
+          ]
+        }
+      ]
+    },
+    {
+      "name": "sorted, small fillChunkBytes",
+      "fixture": "sorted.parquet",
+      "opts": {
+        "fillChunkBytes": 300
+      },
+      "fill": {
+        "key": "avail/1d/256d/2026-01-01.parquet",
+        "etag": "0123456789abcdef0123456789abcdef",
+        "size": 10074,
+        "schema": "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":5},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"eq\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"gap\"}],\"codecs\":[\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}",
+        "fp": "d68162dd61746e67",
+        "nRgs": 10,
+        "filledAt": 1767225600000,
+        "rowGroups": [
+          "[[0,0,4,{\"cell\":[\"89c24\",\"89c25\"],\"dt\":[1767225600000,1767232800000],\"n\":[0,1.5],\"eq\":[\"x\",\"x\"],\"gap\":[0,3]},[4,82,115,111,61,115]],[1,4,4,{\"cell\":[\"89c25\",\"b\"],\"dt\":[1767225600000,1767232800000],\"n\":[2,3.5],\"eq\":[\"x\",\"x\"],\"gap\":[4,7]},[488,80,115,113,61,117]]]",
+          "[[2,8,4,{\"cell\":[\"c\",\"f\"],\"dt\":[1767225600000,1767232800000],\"n\":[4,5.5],\"eq\":[\"x\",\"x\"],\"gap\":[8,11]},[974,77,115,115,61,117]],[3,12,4,{\"cell\":[\"g\",\"j\"],\"dt\":[1767225600000,1767232800000],\"n\":[6,7.5],\"eq\":[\"x\",\"x\"]},[1459,77,115,115,61,45]]]",
+          "[[4,16,4,{\"cell\":[\"k\",\"n\"],\"dt\":[1767225600000,1767232800000],\"n\":[8,9.5],\"eq\":[\"x\",\"x\"],\"gap\":[16,19]},[1872,77,115,115,61,117]],[5,20,4,{\"cell\":[\"o\",\"r\"],\"dt\":[1767225600000,1767232800000],\"n\":[10,11.5],\"eq\":[\"x\",\"x\"],\"gap\":[20,23]},[2357,77,115,115,61,117]]]",
+          "[[6,24,4,{\"cell\":[\"s:3617.07\",\"zz\"],\"dt\":[1767225600000,1767232800000],\"n\":[12,13.5],\"eq\":[\"x\",\"x\"],\"gap\":[24,27]},[2842,95,115,115,61,117]],[7,28,4,{\"cell\":[\"é\",\"☃☃\"],\"dt\":[1767225600000,1767232800000],\"n\":[14,15.5],\"eq\":[\"x\",\"x\"],\"gap\":[28,31]},[3345,90,115,115,61,117]]]",
+          "[[8,32,4,{\"cell\":[\"￿\",\"￿a\"],\"dt\":[1767225600000,1767232800000],\"n\":[16,17.5],\"eq\":[\"x\",\"x\"],\"gap\":[32,35]},[3843,76,115,115,61,117]],[9,36,4,{\"cell\":[\"😀\",\"😀b\"],\"dt\":[1767225600000,1767232800000],\"n\":[18,19.5],\"eq\":[\"x\",\"x\"],\"gap\":[36,39]},[4327,86,115,115,61,117]]]"
+        ],
+        "fences": [
+          "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18],[\"eq\",0,\"x\"],[\"eq\",1,\"x\"]]",
+          "[[\"eq\",2,\"x\"],[\"eq\",3,\"x\"],[\"eq\",4,\"x\"],[\"eq\",5,\"x\"],[\"eq\",6,\"x\"],[\"eq\",7,\"x\"],[\"eq\",8,\"x\"],[\"eq\",9,\"x\"]]"
+        ]
+      },
+      "statements": [
+        {
+          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet"
+          ]
+        },
+        {
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
+          "binds": [
+            "d68162dd61746e67",
+            "{\"schema\":[{\"repetition_type\":\"REQUIRED\",\"name\":\"schema\",\"num_children\":5},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"cell\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"dt\",\"converted_type\":\"TIMESTAMP_MILLIS\",\"logical_type\":{\"type\":\"TIMESTAMP\",\"isAdjustedToUTC\":true,\"unit\":\"MILLIS\"}},{\"type\":\"DOUBLE\",\"repetition_type\":\"OPTIONAL\",\"name\":\"n\"},{\"type\":\"BYTE_ARRAY\",\"repetition_type\":\"OPTIONAL\",\"name\":\"eq\",\"converted_type\":\"UTF8\",\"logical_type\":{\"type\":\"STRING\"}},{\"type\":\"INT64\",\"repetition_type\":\"OPTIONAL\",\"name\":\"gap\"}],\"codecs\":[\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\",\"SNAPPY\"]}"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[0,0,4,{\"cell\":[\"89c24\",\"89c25\"],\"dt\":[1767225600000,1767232800000],\"n\":[0,1.5],\"eq\":[\"x\",\"x\"],\"gap\":[0,3]},[4,82,115,111,61,115]],[1,4,4,{\"cell\":[\"89c25\",\"b\"],\"dt\":[1767225600000,1767232800000],\"n\":[2,3.5],\"eq\":[\"x\",\"x\"],\"gap\":[4,7]},[488,80,115,113,61,117]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[2,8,4,{\"cell\":[\"c\",\"f\"],\"dt\":[1767225600000,1767232800000],\"n\":[4,5.5],\"eq\":[\"x\",\"x\"],\"gap\":[8,11]},[974,77,115,115,61,117]],[3,12,4,{\"cell\":[\"g\",\"j\"],\"dt\":[1767225600000,1767232800000],\"n\":[6,7.5],\"eq\":[\"x\",\"x\"]},[1459,77,115,115,61,45]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[4,16,4,{\"cell\":[\"k\",\"n\"],\"dt\":[1767225600000,1767232800000],\"n\":[8,9.5],\"eq\":[\"x\",\"x\"],\"gap\":[16,19]},[1872,77,115,115,61,117]],[5,20,4,{\"cell\":[\"o\",\"r\"],\"dt\":[1767225600000,1767232800000],\"n\":[10,11.5],\"eq\":[\"x\",\"x\"],\"gap\":[20,23]},[2357,77,115,115,61,117]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[6,24,4,{\"cell\":[\"s:3617.07\",\"zz\"],\"dt\":[1767225600000,1767232800000],\"n\":[12,13.5],\"eq\":[\"x\",\"x\"],\"gap\":[24,27]},[2842,95,115,115,61,117]],[7,28,4,{\"cell\":[\"é\",\"☃☃\"],\"dt\":[1767225600000,1767232800000],\"n\":[14,15.5],\"eq\":[\"x\",\"x\"],\"gap\":[28,31]},[3345,90,115,115,61,117]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "[[8,32,4,{\"cell\":[\"￿\",\"￿a\"],\"dt\":[1767225600000,1767232800000],\"n\":[16,17.5],\"eq\":[\"x\",\"x\"],\"gap\":[32,35]},[3843,76,115,115,61,117]],[9,36,4,{\"cell\":[\"😀\",\"😀b\"],\"dt\":[1767225600000,1767232800000],\"n\":[18,19.5],\"eq\":[\"x\",\"x\"],\"gap\":[36,39]},[4327,86,115,115,61,117]]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18],[\"eq\",0,\"x\"],[\"eq\",1,\"x\"]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            "[[\"eq\",2,\"x\"],[\"eq\",3,\"x\"],[\"eq\",4,\"x\"],[\"eq\",5,\"x\"],[\"eq\",6,\"x\"],[\"eq\",7,\"x\"],[\"eq\",8,\"x\"],[\"eq\",9,\"x\"]]"
+          ]
+        },
+        {
+          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            10074,
+            "d68162dd61746e67",
+            10,
             1767225600000
           ]
         }

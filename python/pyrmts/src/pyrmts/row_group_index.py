@@ -37,7 +37,11 @@ from .d1 import SchemaObject, quote_ident
 FILES_TABLE = 'pyramid_rg_files'
 SCHEMAS_TABLE = 'pyramid_rg_schemas'
 ROW_GROUPS_TABLE = 'pyramid_row_groups'
+FENCES_TABLE = 'pyramid_rg_fences'
 DEFAULT_FILL_CHUNK_BYTES = 512 * 1024
+# Shards with fewer row groups get no fences: scanning them costs about as
+# many rows read as seeking (`specs/done/row-group-fences.md`).
+MIN_FENCE_RGS = 8
 # Footers at least this long are indexed when written. A Worker parsing a
 # footer builds an object graph ~10x its size; keep a reader's
 # `maxFooterBytes` at or above this.
@@ -580,6 +584,59 @@ def fingerprint(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def _fence_order(v: int | float | str) -> float | bytes:
+    """A stat bound's sort key in SQLite's order, as the TS fill compares
+    them: numbers as JS numbers (ints past 2^53 rounded), strings by UTF-8
+    bytes (Python's code-point order, not JS's UTF-16 order)."""
+    return v.encode() if isinstance(v, str) else float(v)
+
+
+def fences(row_groups: Sequence[tuple[int, int, int, dict, list]]) -> list[list]:
+    """`fences`: `[col, rg, min]` for each fenced column (in the stats' JS key
+    order) and row group. A column is fenced when there are at least
+    `MIN_FENCE_RGS` row groups, each has its stats, all strings or all
+    numbers, and `min₀ ≤ max₀ ≤ min₁ ≤ max₁ ≤ …` in SQLite's order."""
+    out: list[list] = []
+    if len(row_groups) < MIN_FENCE_RGS:
+        return out
+    for col in _key_order(row_groups[0][3]):
+        is_str = isinstance(row_groups[0][3][col][0], str)
+        prev = None
+        fenced = True
+        for _, _, _, stats, _ in row_groups:
+            s = stats.get(col)
+            if s is None or isinstance(s[0], str) != is_str or isinstance(s[1], str) != is_str:
+                fenced = False
+                break
+            lo, hi = _fence_order(s[0]), _fence_order(s[1])
+            if (prev is not None and prev > lo) or lo > hi:
+                fenced = False
+                break
+            prev = hi
+        if fenced:
+            out.extend([col, g[0], g[3][col][0]] for g in row_groups)
+    return out
+
+
+def _json_chunks(values: Iterable[Any], limit: int) -> list[str]:
+    """`jsonChunks`: JSON values joined into JSON arrays of at most about
+    `limit` UTF-16 code units each (one value, if that is longer)."""
+    out: list[str] = []
+    chunk: list[str] = []
+    n = 0
+    for v in values:
+        text = _js_json(v)
+        length = _utf16_len(text)
+        if n > 0 and n + length > limit:
+            out.append(f"[{','.join(chunk)}]")
+            chunk, n = [], 0
+        chunk.append(text)
+        n += length + 1
+    if chunk:
+        out.append(f"[{','.join(chunk)}]")
+    return out
+
+
 def row_group_fill(
     key: str,
     tail: bytes,
@@ -593,24 +650,13 @@ def row_group_fill(
     """`rowGroupFill`: the payload `D1RowGroupIndex.put` writes, for the shard
     whose footer is in `tail` (any suffix of the file holding the footer).
     None when the footer can't be indexed. `etag` is the object's etag as the
-    reader's storage reports it (R2: the unquoted MD5 of a single-part put)."""
+    reader's storage reports it (R2: the unquoted MD5 of a single-part put).
+    Sorted columns' `fences` (when there are any) ride along; a sink writes
+    them only when asked to (`fences=True`)."""
     entry = index_entry(parquet_metadata(tail), stats_cols)
     if entry is None:
         return None
-    chunks: list[str] = []
-    chunk: list[str] = []
-    n = 0
-    for g in entry.row_groups:
-        text = _js_json(list(g))
-        length = _utf16_len(text)
-        if n > 0 and n + length > fill_chunk_bytes:
-            chunks.append(f"[{','.join(chunk)}]")
-            chunk, n = [], 0
-        chunk.append(text)
-        n += length + 1
-    if chunk:
-        chunks.append(f"[{','.join(chunk)}]")
-    return {
+    fill = {
         'key': key,
         'etag': etag,
         'size': size,
@@ -618,8 +664,12 @@ def row_group_fill(
         'fp': fingerprint(entry.schema_json),
         'nRgs': len(entry.row_groups),
         'filledAt': now_ms,
-        'rowGroups': chunks,
+        'rowGroups': _json_chunks((list(g) for g in entry.row_groups), fill_chunk_bytes),
     }
+    f = fences(entry.row_groups)
+    if f:
+        fill['fences'] = _json_chunks(f, fill_chunk_bytes)
+    return fill
 
 
 # ---- D1 schema and statements (`D1RowGroupIndex`) ----
@@ -629,6 +679,7 @@ def schema_objects(
     files_table: str = FILES_TABLE,
     schemas_table: str = SCHEMAS_TABLE,
     row_groups_table: str = ROW_GROUPS_TABLE,
+    fences_table: str = FENCES_TABLE,
 ) -> list[SchemaObject]:
     """`D1RowGroupIndex.schemaObjects()`."""
     return [
@@ -677,6 +728,25 @@ def schema_objects(
             ),
             columns=('scope', 'key', 'rg', 'row_start', 'num_rows', 'stats', 'chunks'),
         ),
+        # `lo` (a row group's min) is untyped, keeping the stat's type, as
+        # `stats->>…` does. Keyed by the etag of the bytes the fences
+        # describe: a lookup only seeks fences of its files row's etag.
+        SchemaObject(
+            name=fences_table,
+            kind='table',
+            sql=(
+                f'CREATE TABLE IF NOT EXISTS {quote_ident(fences_table)} (\n'
+                f'  scope TEXT NOT NULL,\n'
+                f'  key TEXT NOT NULL,\n'
+                f'  etag TEXT NOT NULL,\n'
+                f'  col TEXT NOT NULL,\n'
+                f'  lo NOT NULL,\n'
+                f'  rg INTEGER NOT NULL,\n'
+                f'  PRIMARY KEY (scope, key, etag, col, lo, rg)\n'
+                f') WITHOUT ROWID'
+            ),
+            columns=('scope', 'key', 'etag', 'col', 'lo', 'rg'),
+        ),
     ]
 
 
@@ -692,11 +762,16 @@ def fill_statements(
     files_table: str = FILES_TABLE,
     schemas_table: str = SCHEMAS_TABLE,
     row_groups_table: str = ROW_GROUPS_TABLE,
+    fences_table: str = FENCES_TABLE,
+    fences: bool = False,
 ) -> list[dict]:
     """`D1RowGroupIndex.fillStatements`: `[{sql, binds}]`, to run as one
     batch. Run one at a time, they still never leave a files row without all
-    its row groups (the files row is deleted first and inserted last)."""
+    its row groups and fences (the files row is deleted first and inserted
+    last). With `fences` (`D1RowGroupIndex`'s `fences: true`), the fill's
+    fences are written too."""
     files, schemas, rgs = quote_ident(files_table), quote_ident(schemas_table), quote_ident(row_groups_table)
+    fnc = quote_ident(fences_table) if fences else None
     key = fill['key']
     insert = (
         f'INSERT INTO {rgs} (scope, key, rg, row_start, num_rows, stats, chunks)\n'
@@ -704,11 +779,20 @@ def fill_statements(
         f"  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\n"
         f'FROM json_each(?3) j'
     )
+    insert_fences = (
+        f'INSERT INTO {fnc} (scope, key, etag, col, lo, rg)\n'
+        f"SELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\n"
+        f'FROM json_each(?4) j'
+    )
     return [
         {'sql': f'DELETE FROM {files} WHERE scope = ?1 AND key = ?2', 'binds': [scope, key]},
         {'sql': f'DELETE FROM {rgs} WHERE scope = ?1 AND key = ?2', 'binds': [scope, key]},
+        *([] if fnc is None else [{'sql': f'DELETE FROM {fnc} WHERE scope = ?1 AND key = ?2', 'binds': [scope, key]}]),
         {'sql': f'INSERT OR IGNORE INTO {schemas} (fp, schema) VALUES (?1, ?2)', 'binds': [fill['fp'], fill['schema']]},
         *({'sql': insert, 'binds': [scope, key, chunk]} for chunk in fill['rowGroups']),
+        *([] if fnc is None else (
+            {'sql': insert_fences, 'binds': [scope, key, fill['etag'], chunk]} for chunk in fill.get('fences', [])
+        )),
         {
             'sql': (
                 f'INSERT OR REPLACE INTO {files} (scope, key, etag, size, schema_fp, n_rgs, filled_at)\n'
@@ -749,18 +833,23 @@ class PostRowGroupIndexSink:
 class D1RowGroupIndexSink:
     """Runs each fill's statements against D1's REST API as one batch
     (`pyrmts.d1.d1_batch`). Needs a D1 write token (`CLOUDFLARE_API_TOKEN`).
-    `batch` overrides the call (tests)."""
+    `fences` writes sorted columns' fences too (the fences table must exist;
+    readers seek them with `D1RowGroupIndex`'s `fences: true`). `batch`
+    overrides the call (tests)."""
     database_id: str | None = None
     scope: str = ''
     files_table: str = FILES_TABLE
     schemas_table: str = SCHEMAS_TABLE
     row_groups_table: str = ROW_GROUPS_TABLE
+    fences_table: str = FENCES_TABLE
+    fences: bool = False
     batch: Callable[[list[dict]], Any] | None = None
 
     def put(self, fill: dict) -> None:
         stmts = fill_statements(
             fill, scope=self.scope, files_table=self.files_table,
             schemas_table=self.schemas_table, row_groups_table=self.row_groups_table,
+            fences_table=self.fences_table, fences=self.fences,
         )
         if self.batch is not None:
             self.batch(stmts)

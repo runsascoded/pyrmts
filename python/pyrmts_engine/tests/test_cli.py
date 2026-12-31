@@ -11,9 +11,11 @@ from pathlib import Path
 import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from click.testing import CliRunner
 
 from pyrmts import (
+    D1RowGroupIndexSink,
     FsStorage,
     parse_pyramid_yaml,
     pyramid_from_config,
@@ -21,7 +23,7 @@ from pyrmts import (
     substitute_key,
 )
 from pyrmts_engine import empty_long
-from pyrmts_engine.cli import cli
+from pyrmts_engine.cli import _open_rgi_sink, cli
 
 from conftest import FROM, TO, make_pyramid, write_base_shards
 
@@ -317,3 +319,20 @@ def test_build_source_rung_flags(tmp_path: Path):
         '6 source-provided rungs skipped, wall <t>',
         '',
     ]
+
+
+@pytest.mark.parametrize('spec, expected', [
+    ('d1://db', D1RowGroupIndexSink(database_id='db', scope='')),
+    ('d1://db/sc', D1RowGroupIndexSink(database_id='db', scope='sc')),
+    ('d1://db/sc?fences', D1RowGroupIndexSink(database_id='db', scope='sc', fences=True)),
+    ('d1://?fences', D1RowGroupIndexSink(database_id=None, scope='', fences=True)),
+])
+def test_d1_rgi_sink_specs(spec: str, expected: D1RowGroupIndexSink):
+    assert _open_rgi_sink(spec) == expected
+
+
+@pytest.mark.parametrize('spec', ['d1://db/sc?fence', 'd1://db?fences=1', 'nope'])
+def test_invalid_rgi_sink_specs(spec: str):
+    with pytest.raises(SystemExit) as e:
+        _open_rgi_sink(spec)
+    assert str(e.value) == f"invalid --rgi-sink {spec!r} (want d1://<database-id>[/<scope>][?fences], module:attr, or none)"

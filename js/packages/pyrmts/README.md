@@ -286,6 +286,49 @@ a `rowGroupIndex` block. The Python and TS fills are held to the same golden
 tables (`fixtures/row-group-index/golden.json`). See
 [`specs/done/write-time-row-group-index.md`](../../../specs/done/write-time-row-group-index.md).
 
+#### Sorted shards: seek row groups instead of scanning them
+
+A lookup reads every row group row of the shards it covers, and D1 bills
+rows read. When a shard is sorted by a filtered column (e.g. `s2_cell`), its
+row groups' mins ascend, and a lookup can seek to the few row groups that can
+hold its values instead:
+
+```ts
+const rowGroupIndex = new D1RowGroupIndex(env.DB, { fences: true })
+```
+
+A fill records **fences** (`[col, rg, min]`) for each column whose row
+groups' ranges ascend without overlapping (`min₀ ≤ max₀ ≤ min₁ ≤ …`, in
+SQLite's order: strings by UTF-8 bytes), when the shard has at least
+`MIN_FENCE_RGS` (8) row groups. With `fences: true`, `put` writes them to a
+fourth table (`pyramid_rg_fences`, in `schemaSql()`), and `lookup` seeks the
+first filter's column (or, with no filters, the bin column). Each value
+range costs two primary-key seeks, then reads the row groups between them.
+Results equal a scan's: the scan's predicates still apply to the seeked row
+groups.
+
+A shard is seeked only when it has more row groups than 6 × the filter's
+distinct values (else it is scanned, at about 4 extra rows), and when its
+fences match the filter's type. Fences are keyed by the shard's etag, so
+fences from an earlier version of a shard are never seeked. Rows read in
+Miniflare, for a sorted shard of 382 row groups (a scan reads 386):
+
+| filter | rows read |
+|---|---:|
+| 1 value | 13 |
+| 3 values | 25 |
+| 11 values | 78 |
+| 60 clustered values | 111 |
+| 60 spread-out values | 388 |
+| 100+ values | 390 (scanned) |
+
+Python writers write fences with `D1RowGroupIndexSink(fences=True)` (or
+`pyrmts-engine --rgi-sink 'd1://<db>?fences'`); fills posted to a proxy carry
+them (`fill['fences']`), and the proxy's `D1RowGroupIndex({ fences: true
+}).put(fill)` writes them. Without `fences: true`, fills' fences are ignored
+and lookups scan, as before. See
+[`specs/done/row-group-fences.md`](../../../specs/done/row-group-fences.md).
+
 ## API surface
 
 ### Types

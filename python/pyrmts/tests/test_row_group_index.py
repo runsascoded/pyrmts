@@ -26,17 +26,29 @@ from pyrmts import (
     put_shard,
     row_group_fill,
 )
-from pyrmts.row_group_index import _js_json, _js_number, _text, fill_statements, schema_sql
+from pyrmts.row_group_index import (
+    MIN_FENCE_RGS,
+    _js_json,
+    _js_number,
+    _text,
+    fences,
+    fill_statements,
+    schema_sql,
+)
 
 FIXTURES = Path(__file__).parents[3] / 'fixtures' / 'row-group-index'
 GOLDEN = json.loads((FIXTURES / 'golden.json').read_text())
 FIXTURE = (FIXTURES / 'fixture.parquet').read_bytes()
+BYTES = {f: (FIXTURES / f).read_bytes() for f in ('fixture.parquet', 'sorted.parquet')}
+CASES = {c['name']: c for c in GOLDEN['cases']}
 
 
-def golden_fill(case: dict) -> dict | None:
+def golden_fill(case: dict, data: bytes | None = None) -> dict | None:
     opts = case['opts']
+    size = len(BYTES[case['fixture']])
     return row_group_fill(
-        GOLDEN['key'], FIXTURE, etag=GOLDEN['etag'], size=len(FIXTURE), now_ms=GOLDEN['now'],
+        GOLDEN['key'], BYTES[case['fixture']] if data is None else data,
+        etag=GOLDEN['etag'], size=size, now_ms=GOLDEN['now'],
         stats_cols=opts.get('statsCols'), fill_chunk_bytes=opts.get('fillChunkBytes', 512 * 1024),
     )
 
@@ -49,34 +61,50 @@ def test_golden_ddl():
 def test_golden_fill_and_statements(case):
     fill = golden_fill(case)
     assert fill == case['fill']
-    assert fill_statements(fill, scope=GOLDEN['scope']) == case['statements']
+    # golden.json's statements write fences (`fences: true`).
+    assert fill_statements(fill, scope=GOLDEN['scope'], fences=True) == case['statements']
+    # Without `fences`, those statements are left out, the fill's `fences` ignored.
+    assert fill_statements(fill, scope=GOLDEN['scope']) == [
+        s for s in case['statements'] if '"pyramid_rg_fences"' not in s['sql']
+    ]
 
 
 @pytest.mark.parametrize('case', GOLDEN['cases'], ids=[c['name'] for c in GOLDEN['cases']])
 def test_golden_tail_only(case):
     # The fill needs only the footer, not the data before it.
-    n = footer_length(FIXTURE)
-    tail = FIXTURE[len(FIXTURE) - n - 8:]
-    opts = case['opts']
-    fill = row_group_fill(
-        GOLDEN['key'], tail, etag=GOLDEN['etag'], size=len(FIXTURE), now_ms=GOLDEN['now'],
-        stats_cols=opts.get('statsCols'), fill_chunk_bytes=opts.get('fillChunkBytes', 512 * 1024),
-    )
-    assert fill == case['fill']
+    data = BYTES[case['fixture']]
+    n = footer_length(data)
+    assert golden_fill(case, data[len(data) - n - 8:]) == case['fill']
 
 
 def test_statements_fill_sqlite():
-    case = GOLDEN['cases'][2]   # several INSERTs
     db = sqlite3.connect(':memory:')
     for sql in schema_sql():
         db.execute(sql)
-    for s in fill_statements(golden_fill(case), scope='sc'):
-        db.execute(s['sql'], s['binds'])
-    assert db.execute('SELECT scope, key, etag, size, n_rgs, filled_at FROM pyramid_rg_files').fetchall() == [
-        ('sc', GOLDEN['key'], GOLDEN['etag'], len(FIXTURE), 3, GOLDEN['now']),
+    for name in ('small fillChunkBytes', 'sorted, small fillChunkBytes'):   # several INSERTs each
+        for s in fill_statements(golden_fill(CASES[name]), scope=name, fences=True):
+            db.execute(s['sql'], s['binds'])
+    assert db.execute('SELECT scope, key, etag, size, n_rgs, filled_at FROM pyramid_rg_files ORDER BY scope').fetchall() == [
+        ('small fillChunkBytes', GOLDEN['key'], GOLDEN['etag'], len(FIXTURE), 3, GOLDEN['now']),
+        ('sorted, small fillChunkBytes', GOLDEN['key'], GOLDEN['etag'], len(BYTES['sorted.parquet']), 10, GOLDEN['now']),
     ]
-    rows = db.execute('SELECT rg, row_start, num_rows, json_extract(stats, \'$."1"\') FROM pyramid_row_groups ORDER BY rg').fetchall()
+    rows = db.execute(
+        'SELECT rg, row_start, num_rows, json_extract(stats, \'$."1"\') FROM pyramid_row_groups '
+        "WHERE scope = 'small fillChunkBytes' ORDER BY rg"
+    ).fetchall()
     assert rows == [(0, 0, 4, '[0,3]'), (1, 4, 4, '[4,7]'), (2, 8, 4, '[8,11]')]
+    # sorted.parquet's fences: `cell` in UTF-8 order, `n`, `eq`; not `gap` (a
+    # row group of nulls has no stats) or `dt` (unsorted). `n`'s mins are
+    # whole DOUBLEs, so JSON integers, so SQLite integers.
+    fence_rows = db.execute(
+        'SELECT col, rg, lo, typeof(lo), etag FROM pyramid_rg_fences ORDER BY scope, col, lo, rg'
+    ).fetchall()
+    cells = ['89c24', '89c25', 'c', 'g', 'k', 'o', 's:3617.07', 'é', '\uffff', '😀']
+    assert fence_rows == [
+        *(('cell', rg, lo, 'text', GOLDEN['etag']) for rg, lo in enumerate(cells)),
+        *(('eq', rg, 'x', 'text', GOLDEN['etag']) for rg in range(10)),
+        *(('n', rg, 2 * rg, 'integer', GOLDEN['etag']) for rg in range(10)),
+    ]
 
 
 # Pairs from node's `JSON.stringify`.
@@ -189,10 +217,29 @@ def test_put_shard_indexes_bytes_it_finds_already_there():
 
 def test_d1_sink_runs_the_fill_statements_as_one_batch():
     batches = []
-    sink = D1RowGroupIndexSink(scope='sc', batch=batches.append)
-    fill = golden_fill(GOLDEN['cases'][2])
-    sink.put(fill)
-    assert batches == [GOLDEN['cases'][2]['statements']]
+    case = CASES['sorted, small fillChunkBytes']
+    fill = golden_fill(case)
+    D1RowGroupIndexSink(scope=GOLDEN['scope'], fences=True, batch=batches.append).put(fill)
+    D1RowGroupIndexSink(scope=GOLDEN['scope'], batch=batches.append).put(fill)
+    assert [[s['sql'].split('\n')[0] for s in b] for b in batches] == [
+        [
+            'DELETE FROM "pyramid_rg_files" WHERE scope = ?1 AND key = ?2',
+            'DELETE FROM "pyramid_row_groups" WHERE scope = ?1 AND key = ?2',
+            'DELETE FROM "pyramid_rg_fences" WHERE scope = ?1 AND key = ?2',
+            'INSERT OR IGNORE INTO "pyramid_rg_schemas" (fp, schema) VALUES (?1, ?2)',
+            *['INSERT INTO "pyramid_row_groups" (scope, key, rg, row_start, num_rows, stats, chunks)'] * 5,
+            *['INSERT INTO "pyramid_rg_fences" (scope, key, etag, col, lo, rg)'] * 2,
+            'INSERT OR REPLACE INTO "pyramid_rg_files" (scope, key, etag, size, schema_fp, n_rgs, filled_at)',
+        ],
+        [
+            'DELETE FROM "pyramid_rg_files" WHERE scope = ?1 AND key = ?2',
+            'DELETE FROM "pyramid_row_groups" WHERE scope = ?1 AND key = ?2',
+            'INSERT OR IGNORE INTO "pyramid_rg_schemas" (fp, schema) VALUES (?1, ?2)',
+            *['INSERT INTO "pyramid_row_groups" (scope, key, rg, row_start, num_rows, stats, chunks)'] * 5,
+            'INSERT OR REPLACE INTO "pyramid_rg_files" (scope, key, etag, size, schema_fp, n_rgs, filled_at)',
+        ],
+    ]
+    assert batches[0] == case['statements']
 
 
 def test_post_sink_posts_the_fill():
@@ -206,3 +253,62 @@ def test_footer_thresholds_invariant():
     check_footer_thresholds(1 << 20, None)
     with pytest.raises(ValueError, match=r'^indexMinFooterBytes \(2097152\) > maxFooterBytes \(1048576\): '):
         check_footer_thresholds(2 << 20, 1 << 20)
+
+
+# ---- fences (the TS `fences` tests' twins) ----
+
+def groups(col: str, stats: list) -> list[tuple]:
+    """Row groups with `col`'s stats `[min, max]` (None: no stats)."""
+    return [(rg, rg, 1, {} if s is None else {col: list(s)}, []) for rg, s in enumerate(stats)]
+
+
+def ascending(n: int) -> list[tuple[int, int]]:
+    return [(2 * i, 2 * i + 1) for i in range(n)]
+
+
+def test_fences_of_a_sorted_column():
+    assert fences(groups('c', ascending(8))) == [['c', rg, 2 * rg] for rg in range(8)]
+
+
+def test_no_fences_below_min_fence_rgs():
+    assert fences(groups('c', ascending(MIN_FENCE_RGS - 1))) == []
+
+
+def test_fences_touching_vs_overlapping():
+    touching = [(0, 5), (5, 5), (5, 9), *((a + 10, b + 10) for a, b in ascending(8)[3:])]
+    assert [lo for _, _, lo in fences(groups('c', touching))] == [0, 5, 5, 16, 18, 20, 22, 24]
+    overlapping = [(5, 6) if i == 1 else (5.5, 9) if i == 2 else s for i, s in enumerate(touching)]
+    assert fences(groups('c', overlapping)) == []
+
+
+def test_fences_compare_numbers_numerically():
+    stats = [(-1e21, -1), (-0.5, 0), (0, 0.5), (1, 1.5), (2, 9), (9.5, 10), (11, 1e20), (1e21, 1e300)]
+    assert [lo for _, _, lo in fences(groups('c', stats))] == [a for a, _ in stats]
+
+
+def test_fences_compare_ints_as_js_numbers():
+    # 2^53 + 1 is 2^53 as a JS number (and in the fill's JSON): equal, sorted.
+    stats = [(2 ** 53 + 1, 2 ** 53 + 1), (2 ** 53, 2 ** 53), *((2 ** 54 + i, 2 ** 54 + i) for i in range(0, 12, 2))]
+    assert [lo for _, _, lo in fences(groups('c', stats))] == [a for a, _ in stats]
+
+
+def test_fences_compare_strings_by_utf8_bytes():
+    # '\uffff' < '😀' in UTF-8 (EF BF BF < F0 9F 98 80), > in UTF-16 (FFFF > D83D).
+    stats = [('a', 'b'), ('b', 'c'), ('c', 'z'), ('z', 'é'), ('é', '☃'), ('☃', '\uffff'), ('\uffff', '😀'), ('😀', '😀')]
+    assert [lo for _, _, lo in fences(groups('c', stats))] == [a for a, _ in stats]
+    assert fences(groups('c', [(b, a) for a, b in reversed(stats)])) == []
+
+
+def test_no_fences_without_stats_inverted_or_mixed():
+    missing: list = ascending(8)
+    missing[3] = None
+    inverted = ascending(8)
+    inverted[3] = (7, 6)
+    mixed: list = ascending(8)
+    mixed[7] = ('14', '15')
+    assert [fences(groups('c', missing)), fences(groups('c', inverted)), fences(groups('c', mixed))] == [[], [], []]
+
+
+def test_fences_of_each_sorted_column_in_stats_key_order():
+    rgs = [(rg, rg, 1, {'b': [f'k{rg}', f'k{rg}'], 'a': [0, 100], 'c': [rg, rg]}, []) for rg in range(8)]
+    assert ' '.join(f'{col}{rg}' for col, rg, _ in fences(rgs)) == 'b0 b1 b2 b3 b4 b5 b6 b7 c0 c1 c2 c3 c4 c5 c6 c7'

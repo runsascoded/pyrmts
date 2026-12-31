@@ -10,7 +10,14 @@ shortest decimal forms switch to exponent notation, a date, a decimal, a
 string whose max starts with a BOM, invalid UTF-8 in a binary column, a
 boolean (not indexed), and a column that is all null in one row group.
 Columns use two codecs (Snappy, and none: hyparquet reads others only with extra decompressors). Rerun it to change the fixture, then regenerate
-`golden.json` (`UPDATE_GOLDEN=1` on the TS test)."""
+`golden.json` (`UPDATE_GOLDEN=1` on the TS test).
+
+Also writes `sorted.parquet`, for fences (`specs/done/row-group-fences.md`): ten
+row groups of 4 rows sorted by `cell` in UTF-8 order (which puts U+FFFF
+before an astral character, unlike UTF-16), with a cell spanning a row-group
+boundary; `n` ascending through integers and reals; `dt` cycling per cell
+(not sorted); `eq` the same in every row; and `gap`, sorted but all null in
+one row group."""
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -45,5 +52,25 @@ pq.write_table(
     row_group_size=4,
     use_dictionary=['cell'],
     compression={c: 'none' if c in ('cell', 'x') else 'snappy' for c in table.column_names},
+    write_statistics=True,
+)
+
+cells = ['89c24', '89c25', '89c25', '89c25', '89c25', '89c25', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j',
+         'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's:3617.07', 's:3618', 'z', 'zz', 'é', 'éa', '☃', '☃☃',
+         '\uffff', '\uffff', '\uffff', '\uffffa', '😀', '😀', '😀a', '😀b']
+assert cells == sorted(cells, key=lambda c: c.encode())
+sorted_rows = len(cells)
+sorted_table = pa.table({
+    'cell': pa.array(cells, pa.string()),
+    'dt': pa.array([t0.replace(hour=i % 3) for i in range(sorted_rows)], pa.timestamp('ms', tz='UTC')),
+    'n': pa.array([i / 2 for i in range(sorted_rows)], pa.float64()),
+    'eq': pa.array(['x'] * sorted_rows, pa.string()),
+    'gap': pa.array([None if 12 <= i < 16 else i for i in range(sorted_rows)], pa.int64()),
+})
+pq.write_table(
+    sorted_table,
+    Path(__file__).parent / 'sorted.parquet',
+    row_group_size=4,
+    compression='snappy',
     write_statistics=True,
 )

@@ -5,6 +5,7 @@
 //   pyramid_rg_files(scope, key, etag, size, schema_fp, n_rgs, filled_at)  PK (scope, key)
 //   pyramid_rg_schemas(fp, schema)                                         PK fp
 //   pyramid_row_groups(scope, key, rg, row_start, num_rows, stats, chunks) PK (scope, key, rg)
+//   pyramid_rg_fences(scope, key, etag, col, lo, rg)                       PK (all)    (`fences: true`)
 //
 // `schema` is a shard's schema and per-column codecs (`IndexSchema`), shared
 // by every shard with the same; `chunks` is a row group's column-chunk byte
@@ -20,10 +21,17 @@
 // JSON and select a superset of what `fetchShardData`'s own pruning selects,
 // which runs again on the result. They read each row group once, with no
 // subquery per row group: D1 bills rows read, counting a subquery's rows too.
+//
+// With `fences: true`, a shard sorted by the query's first filter column
+// (its row groups' [min, max] don't overlap) is seeked instead of scanned:
+// its fences (each row group's min) give, per value range, the span of row
+// groups that can hold it, in two index seeks; the predicates then run on the
+// span only. See ../../../../specs/done/row-group-fences.md.
 
 import {
   type ColumnFilter,
   fingerprint,
+  MIN_FENCE_RGS,
   rowGroupFill,
   syntheticMetadata,
   type IndexSchema,
@@ -45,6 +53,11 @@ export interface D1RowGroupIndexOptions {
   filesTable?: string      // default 'pyramid_rg_files'
   schemasTable?: string    // default 'pyramid_rg_schemas'
   rowGroupsTable?: string  // default 'pyramid_row_groups'
+  fencesTable?: string     // default 'pyramid_rg_fences'
+  /** Write fills' fences (`RowGroupFill.fences`), drop them with their keys,
+   * and seek fenced shards' row groups instead of scanning them. Create the
+   * fences table (`schemaSql()`) first. Default false: fences are ignored. */
+  fences?: boolean
   /** Columns whose min/max are kept, and so can prune (default: every column). */
   statsCols?: readonly string[]
   /** Fill policy, e.g. skip churned tip shards (default: fill everything indexable). */
@@ -64,7 +77,17 @@ export interface D1RowGroupIndexOptions {
 const DEFAULT_FILES_TABLE = 'pyramid_rg_files'
 const DEFAULT_SCHEMAS_TABLE = 'pyramid_rg_schemas'
 const DEFAULT_ROW_GROUPS_TABLE = 'pyramid_row_groups'
+const DEFAULT_FENCES_TABLE = 'pyramid_rg_fences'
 const DEFAULT_LOOKUP_SQL_BYTES = 90_000
+/** A seek merges a values filter's values into at most this many ranges. */
+export const MAX_SEEK_RANGES = 16
+/** D1 rows a seek costs per value range (measured in Miniflare: 6 per range,
+ * plus 7; a scan from the seeking statement costs the row groups plus 8). A
+ * shard is seeked when it has more row groups than this times the filter's
+ * distinct values, not its merged ranges: merged neighbors can span the row
+ * groups between them, so spread-out values would cost more seeked than
+ * scanned (`specs/done/row-group-fences.md`). */
+export const SEEK_ROWS_PER_RANGE = 6
 // D1's cap on bound parameters per statement.
 const MAX_BINDS = 100
 
@@ -78,9 +101,10 @@ const SCHEMAS = new Map<string, IndexSchema>()
 
 interface LookupRow {
   key: string
-  etag: string
-  size: number
-  schema_fp: string
+  // Null on a row group's row in a seeking lookup (its files row has them).
+  etag: string | null
+  size: number | null
+  schema_fp: string | null
   rg: number | null
   row_start: number | null
   num_rows: number | null
@@ -93,12 +117,14 @@ export class D1RowGroupIndex implements RowGroupIndex {
   private readonly files: string
   private readonly schemas: string
   private readonly rowGroups: string
+  private readonly fences: string | null
 
   constructor(private readonly db: D1Like, private readonly opts: D1RowGroupIndexOptions = {}) {
     this.scope = opts.scope ?? ''
     this.files = quoteIdent(opts.filesTable ?? DEFAULT_FILES_TABLE)
     this.schemas = quoteIdent(opts.schemasTable ?? DEFAULT_SCHEMAS_TABLE)
     this.rowGroups = quoteIdent(opts.rowGroupsTable ?? DEFAULT_ROW_GROUPS_TABLE)
+    this.fences = opts.fences === true ? quoteIdent(opts.fencesTable ?? DEFAULT_FENCES_TABLE) : null
   }
 
   onError(e: unknown, phase: RowGroupIndexPhase, keys: readonly string[]): void {
@@ -115,6 +141,7 @@ export class D1RowGroupIndex implements RowGroupIndex {
     const files = opts.filesTable ?? DEFAULT_FILES_TABLE
     const schemas = opts.schemasTable ?? DEFAULT_SCHEMAS_TABLE
     const rowGroups = opts.rowGroupsTable ?? DEFAULT_ROW_GROUPS_TABLE
+    const fences = opts.fencesTable ?? DEFAULT_FENCES_TABLE
     return [
       {
         name: files,
@@ -158,6 +185,24 @@ export class D1RowGroupIndex implements RowGroupIndex {
           `) WITHOUT ROWID`,
         columns: ['scope', 'key', 'rg', 'row_start', 'num_rows', 'stats', 'chunks'],
       },
+      // `lo` (a row group's min) is untyped, keeping the stat's type, as
+      // `stats->>…` does. Keyed by the etag of the bytes the fences describe:
+      // a lookup only seeks fences of its files row's etag.
+      {
+        name: fences,
+        kind: 'table',
+        sql:
+          `CREATE TABLE IF NOT EXISTS ${quoteIdent(fences)} (\n` +
+          `  scope TEXT NOT NULL,\n` +
+          `  key TEXT NOT NULL,\n` +
+          `  etag TEXT NOT NULL,\n` +
+          `  col TEXT NOT NULL,\n` +
+          `  lo NOT NULL,\n` +
+          `  rg INTEGER NOT NULL,\n` +
+          `  PRIMARY KEY (scope, key, etag, col, lo, rg)\n` +
+          `) WITHOUT ROWID`,
+        columns: ['scope', 'key', 'etag', 'col', 'lo', 'rg'],
+      },
     ]
   }
 
@@ -165,8 +210,17 @@ export class D1RowGroupIndex implements RowGroupIndex {
   lookupStatement(keys: readonly string[], query: RowGroupQuery): { sql: string; binds: unknown[] } {
     const filters = query.filters ?? []
     const sets = filters.map(f => 'values' in f ? valueSet(f.values) : null)
+    const distinct = sets[0]?.ranges.length ?? 1   // before any merging
     const limit = this.opts.lookupSqlBytes ?? DEFAULT_LOOKUP_SQL_BYTES
     for (;;) {
+      // Seeking, if the statement fits; else scanning with the same
+      // predicates, so fences never change what a lookup selects.
+      const seek = this.fences === null ? null : seekRanges(query, filters, sets, distinct)
+      if (seek !== null) {
+        const binds: unknown[] = [this.scope, JSON.stringify(keys), seek.col]
+        const sql = this.seekSql(seek, predicates(query.binCol, query.range, filters, sets, binds))
+        if (utf8.encode(sql).length <= limit) return { sql, binds }
+      }
       const binds: unknown[] = [this.scope, JSON.stringify(keys)]
       const preds = predicates(query.binCol, query.range, filters, sets, binds)
       const sql =
@@ -190,36 +244,78 @@ export class D1RowGroupIndex implements RowGroupIndex {
     }
   }
 
+  // A seeking lookup: the files rows (`fs`), each fenced shard's spans
+  // (`sp`: per value range of `v`, the last row group whose min is below the
+  // range and the last whose min is within or below it), then the row groups
+  // in the spans and those of every other shard, through `preds`. A span's
+  // ends are seeks on the fences' primary key; `fs.ft` (the type of the
+  // shard's fences for the column, read only when the shard has enough row
+  // groups to be worth seeking) picks the shards to seek. `CROSS JOIN` keeps
+  // the row groups inner (SQLite doesn't reorder it), so they're read by
+  // primary key, never scanned for the scope. Adjacent spans can share a row
+  // group: `lookup` dedupes.
+  private seekSql(seek: Seek, preds: string[]): string {
+    const types = seek.type === 'text' ? `('text')` : `('integer', 'real')`
+    const fence = (cond: string) =>
+      `(SELECT x.rg FROM ${this.fences} x WHERE x.scope = ?1 AND x.key = fs.key AND x.etag = fs.etag AND x.col = ?3 AND ${cond} ` +
+      `ORDER BY x.lo DESC, x.rg DESC LIMIT 1)`
+    const where = (cond: string) => `\nWHERE ${[cond, ...preds].join('\n  AND ')}`
+    const cols = 'r.rg, r.row_start, r.num_rows, r.stats, r.chunks'
+    return (
+      `WITH\n` +
+      `  fs AS MATERIALIZED (\n` +
+      `    SELECT f.key, f.etag, f.size, f.schema_fp,\n` +
+      `      CASE WHEN f.n_rgs > ${Math.max(SEEK_ROWS_PER_RANGE * seek.values, MIN_FENCE_RGS - 1)} THEN ` +
+      `(SELECT typeof(x.lo) FROM ${this.fences} x WHERE x.scope = ?1 AND x.key = f.key AND x.etag = f.etag AND x.col = ?3 LIMIT 1) END AS ft\n` +
+      `    FROM ${this.files} f WHERE f.scope = ?1 AND f.key IN (SELECT value FROM json_each(?2))\n` +
+      `  ),\n` +
+      `  v(a, b) AS (VALUES ${seek.ranges.map(([a, b]) => `(${a}, ${b})`).join(', ')}),\n` +
+      `  sp AS MATERIALIZED (\n` +
+      `    SELECT fs.key, coalesce(${fence('x.lo < v.a')}, 0) AS lo_rg, ${fence('x.lo <= v.b')} AS hi_rg\n` +
+      `    FROM fs CROSS JOIN v WHERE fs.ft IN ${types}\n` +
+      `  )\n` +
+      `SELECT fs.key, fs.etag, fs.size, fs.schema_fp, NULL AS rg, NULL AS row_start, NULL AS num_rows, NULL AS stats, NULL AS chunks FROM fs\n` +
+      `UNION ALL\n` +
+      `SELECT sp.key, NULL, NULL, NULL, ${cols}\n` +
+      `FROM sp CROSS JOIN ${this.rowGroups} r ON r.scope = ?1 AND r.key = sp.key AND r.rg BETWEEN sp.lo_rg AND sp.hi_rg` +
+      where('1') + '\n' +
+      `UNION ALL\n` +
+      `SELECT fs.key, NULL, NULL, NULL, ${cols}\n` +
+      `FROM fs CROSS JOIN ${this.rowGroups} r ON r.scope = ?1 AND r.key = fs.key` +
+      where(`(fs.ft IS NULL OR fs.ft NOT IN ${types})`)
+    )
+  }
+
   async lookup(keys: readonly string[], query: RowGroupQuery): Promise<Map<string, IndexedFile>> {
     const hits = new Map<string, IndexedFile>()
     if (keys.length === 0) return hits
     const { sql, binds } = this.lookupStatement(keys, query)
     const { results } = await this.db.prepare(sql).bind(...binds).all<LookupRow>()
-    const byKey = new Map<string, { file: LookupRow; groups: IndexedRowGroup[] }>()
+    // A row carries its shard's files columns, its row group's, or both.
+    const files = new Map<string, LookupRow>()
+    const groups = new Map<string, Map<number, IndexedRowGroup>>()
     for (const row of results) {
-      let entry = byKey.get(row.key)
-      if (entry === undefined) {
-        entry = { file: row, groups: [] }
-        byKey.set(row.key, entry)
-      }
-      if (row.rg !== null) {
-        entry.groups.push({
-          rg: row.rg,
-          rowStart: row.row_start!,
-          numRows: row.num_rows!,
-          stats: JSON.parse(row.stats!) as IndexedRowGroup['stats'],
-          chunks: JSON.parse(row.chunks!) as IndexedRowGroup['chunks'],
-        })
-      }
+      if (row.etag !== null) files.set(row.key, row)
+      if (row.rg === null) continue
+      let byRg = groups.get(row.key)
+      if (byRg === undefined) groups.set(row.key, byRg = new Map())
+      if (byRg.has(row.rg)) continue
+      byRg.set(row.rg, {
+        rg: row.rg,
+        rowStart: row.row_start!,
+        numRows: row.num_rows!,
+        stats: JSON.parse(row.stats!) as IndexedRowGroup['stats'],
+        chunks: JSON.parse(row.chunks!) as IndexedRowGroup['chunks'],
+      })
     }
-    await this.loadSchemas([...new Set([...byKey.values()].map(e => e.file.schema_fp))])
-    for (const [key, { file, groups }] of byKey) {
+    await this.loadSchemas([...new Set([...files.values()].map(f => f.schema_fp!))])
+    for (const [key, file] of files) {
       // A schema row gone (pruned under a live files row) is a miss.
-      const schema = SCHEMAS.get(file.schema_fp)
+      const schema = SCHEMAS.get(file.schema_fp!)
       if (schema === undefined) continue
-      groups.sort((a, b) => a.rg - b.rg)
+      const rgs = [...(groups.get(key)?.values() ?? [])].sort((a, b) => a.rg - b.rg)
       try {
-        hits.set(key, { etag: file.etag, size: file.size, metadata: syntheticMetadata(schema, groups) })
+        hits.set(key, { etag: file.etag!, size: file.size!, metadata: syntheticMetadata(schema, rgs) })
       } catch (e) {
         this.onError(e, 'lookup', [key])
       }
@@ -260,23 +356,31 @@ export class D1RowGroupIndex implements RowGroupIndex {
     await batch(this.fillStatements(fill).map(({ sql, binds }) => this.db.prepare(sql).bind(...binds)))
   }
 
-  /** A fill's statements, in order: the files row and row groups deleted,
-   * the schema inserted if new, the row groups inserted (one statement per
-   * `fill.rowGroups` element), the files row inserted. Run as one batch (D1
-   * runs a binding's batch as a transaction). Were they run one at a time,
-   * a reader would still never see a files row without all its row groups:
-   * the files row goes first and comes back last. */
+  /** A fill's statements, in order: the files row and row groups (and, with
+   * `fences`, the key's fences) deleted, the schema inserted if new, the row
+   * groups inserted (one statement per `fill.rowGroups` element), the fences
+   * inserted (one per `fill.fences` element), the files row inserted. Run as
+   * one batch (D1 runs a binding's batch as a transaction). Were they run one
+   * at a time, a reader would still never see a files row without all its
+   * row groups and fences: the files row goes first and comes back last. */
   fillStatements(fill: RowGroupFill): { sql: string; binds: unknown[] }[] {
     const insert =
       `INSERT INTO ${this.rowGroups} (scope, key, rg, row_start, num_rows, stats, chunks)\n` +
       `SELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n` +
       `  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\n` +
       `FROM json_each(?3) j`
+    const fences = this.fences
+    const insertFences =
+      `INSERT INTO ${fences} (scope, key, etag, col, lo, rg)\n` +
+      `SELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\n` +
+      `FROM json_each(?4) j`
     return [
       { sql: `DELETE FROM ${this.files} WHERE scope = ?1 AND key = ?2`, binds: [this.scope, fill.key] },
       { sql: `DELETE FROM ${this.rowGroups} WHERE scope = ?1 AND key = ?2`, binds: [this.scope, fill.key] },
+      ...(fences === null ? [] : [{ sql: `DELETE FROM ${fences} WHERE scope = ?1 AND key = ?2`, binds: [this.scope, fill.key] }]),
       { sql: `INSERT OR IGNORE INTO ${this.schemas} (fp, schema) VALUES (?1, ?2)`, binds: [fill.fp, fill.schema] },
       ...fill.rowGroups.map(json => ({ sql: insert, binds: [this.scope, fill.key, json] })),
+      ...(fences === null ? [] : (fill.fences ?? []).map(json => ({ sql: insertFences, binds: [this.scope, fill.key, fill.etag, json] }))),
       {
         sql:
           `INSERT OR REPLACE INTO ${this.files} (scope, key, etag, size, schema_fp, n_rgs, filled_at)\n` +
@@ -291,10 +395,9 @@ export class D1RowGroupIndex implements RowGroupIndex {
     const json = JSON.stringify(keys)
     // Files rows first: without a batch, a reader between the two deletes
     // sees a miss, never a files row missing its row groups.
-    const stmts = [
-      this.db.prepare(`DELETE FROM ${this.files} WHERE scope = ?1 AND key IN (SELECT value FROM json_each(?2))`).bind(this.scope, json),
-      this.db.prepare(`DELETE FROM ${this.rowGroups} WHERE scope = ?1 AND key IN (SELECT value FROM json_each(?2))`).bind(this.scope, json),
-    ]
+    const stmts = [this.files, this.rowGroups, ...(this.fences === null ? [] : [this.fences])].map(table =>
+      this.db.prepare(`DELETE FROM ${table} WHERE scope = ?1 AND key IN (SELECT value FROM json_each(?2))`).bind(this.scope, json),
+    )
     if (this.db.batch !== undefined) {
       await this.db.batch(stmts)
     } else {
@@ -379,6 +482,46 @@ function predicates(
     out.push(`(${lo} IS NULL OR ${hi} IS NULL${typed === null ? '' : ` OR NOT (${typed})`} OR ${hi} >= ${search(lo, set.ranges)})`)
   })
   return out
+}
+
+// What a lookup seeks: a column (bound as ?3), the type of its values, and
+// value ranges as SQL literals, each `[a, b]` (b ≥ a, or the range is empty).
+interface Seek {
+  col: string
+  type: 'text' | 'number'
+  ranges: readonly (readonly [string, string])[]
+  values: number   // distinct values (1 for a range), for the gate
+}
+
+// The query's seek: its first filter (a values filter's sorted ranges, merged
+// into at most `MAX_SEEK_RANGES` runs of neighbors; a range filter's
+// `[min, max]`), or with no filters the bin column's `[from, to]` (`to`
+// included, a superset of the half-open range). Null when that isn't
+// seekable: mixed-type or no values, or a bound that isn't finite. `values`:
+// the first filter's distinct values, before `lookupStatement` merged any.
+function seekRanges(
+  query: RowGroupQuery,
+  filters: readonly ColumnFilter[],
+  sets: readonly (ValueSet | null)[],
+  values: number,
+): Seek | null {
+  const numeric = (col: string, a: number, b: number): Seek | null =>
+    Number.isFinite(a) && Number.isFinite(b) ? { col, type: 'number', ranges: [[String(a), String(b)]], values: 1 } : null
+  const filter = filters[0]
+  if (filter === undefined) {
+    if (query.binCol === undefined || query.range === undefined) return null
+    return numeric(query.binCol, query.range.from.getTime(), query.range.to.getTime())
+  }
+  if ('range' in filter) return numeric(filter.col, filter.range.min, filter.range.max)
+  const set = sets[0]
+  if (set === null || set === undefined || set.type === null || set.ranges.length === 0) return null
+  const n = set.ranges.length
+  const runs = Math.min(n, MAX_SEEK_RANGES)
+  const ranges = Array.from({ length: runs }, (_, i) => {
+    const first = Math.floor(i * n / runs), last = Math.floor((i + 1) * n / runs) - 1
+    return [set.ranges[first]![0], set.ranges[last]![1]] as const
+  })
+  return { col: filter.col, type: set.type, ranges, values }
 }
 
 // A values filter's values as sorted, disjoint ranges of SQL literals (each a

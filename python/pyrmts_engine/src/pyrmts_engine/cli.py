@@ -53,17 +53,24 @@ def _read_config(config_path: str) -> str:
     return Path(config_path).read_text()
 
 
+_RGI_SINK_FORMS = 'd1://<database-id>[/<scope>][?fences], module:attr, or none'
+
+
 def _open_rgi_sink(spec: str):
-    """A row-group index sink: `d1://<database-id>[/<scope>]` (D1 REST, env
-    `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`), or `module:attr`, a
-    zero-arg factory returning a sink (e.g. one posting to a consumer's
-    registry proxy)."""
+    """A row-group index sink: `d1://<database-id>[/<scope>][?fences]` (D1
+    REST, env `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`; `?fences`
+    writes sorted columns' fences too, into a `pyramid_rg_fences` table that
+    must exist), or `module:attr`, a zero-arg factory returning a sink (e.g.
+    one posting to a consumer's registry proxy)."""
     if spec.startswith('d1://'):
-        database_id, _, scope = spec[len('d1://'):].partition('/')
-        return D1RowGroupIndexSink(database_id=database_id or None, scope=scope)
+        path, _, query = spec[len('d1://'):].partition('?')
+        if query not in ('', 'fences'):
+            raise SystemExit(f"invalid --rgi-sink {spec!r} (want {_RGI_SINK_FORMS})")
+        database_id, _, scope = path.partition('/')
+        return D1RowGroupIndexSink(database_id=database_id or None, scope=scope, fences=query == 'fences')
     mod_name, _, attr = spec.partition(':')
     if not mod_name or not attr:
-        raise SystemExit(f"invalid --rgi-sink {spec!r} (want d1://<database-id>[/<scope>], module:attr, or none)")
+        raise SystemExit(f"invalid --rgi-sink {spec!r} (want {_RGI_SINK_FORMS})")
     from importlib import import_module
     return getattr(import_module(mod_name), attr)()
 
@@ -154,7 +161,7 @@ def _parse_filters(filters: tuple[str, ...]) -> dict[str, str]:
 
 
 @group()
-@option('-X', '--rgi-sink', envvar='PYRMTS_RGI_SINK', help="Row-group index sink for the shards a command writes, when the config has a `rowGroupIndex` block: d1://<database-id>[/<scope>] (D1 REST), module:attr (zero-arg sink factory, e.g. a registry-proxy sink), or `none` (write unindexed). Env: PYRMTS_RGI_SINK")
+@option('-X', '--rgi-sink', envvar='PYRMTS_RGI_SINK', help="Row-group index sink for the shards a command writes, when the config has a `rowGroupIndex` block: d1://<database-id>[/<scope>][?fences] (D1 REST; ?fences writes sorted columns' fences), module:attr (zero-arg sink factory, e.g. a registry-proxy sink), or `none` (write unindexed). Env: PYRMTS_RGI_SINK")
 @pass_context
 def cli(ctx, rgi_sink: str | None) -> None:
     """Fused long-form pyramid build engine."""

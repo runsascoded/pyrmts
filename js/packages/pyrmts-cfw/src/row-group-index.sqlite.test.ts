@@ -5,7 +5,7 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { parquetWriteBuffer } from 'hyparquet-writer'
-import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, rowGroupFill, type FetchOptions, type FetchSegment, type IndexedFile, type RowGroupIndex, type Storage, type Tier } from 'pyrmts'
+import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, rowGroupFill, syntheticMetadata, type FetchOptions, type FetchSegment, type IndexedFile, type IndexedRowGroup, type IndexSchema, type RowGroupIndex, type Storage, type Tier } from 'pyrmts'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import { D1ShardIndex } from './shard-index.js'
@@ -62,7 +62,9 @@ const MIN = 60_000
 const RG_MS = 2500 * MIN
 
 // 10,000 rows in 4 row groups of 2500 (as in pyrmts' row-group-index.test.ts).
-function shard(scale = 1, tsType: 'INT64' | 'TIMESTAMP' = 'INT64'): Uint8Array {
+// Every column ascends, so with ≥ 8 row groups (`rowGroupSize` ≤ 1250) each
+// is fenced.
+function shard(scale = 1, tsType: 'INT64' | 'TIMESTAMP' = 'INT64', rowGroupSize = 2500): Uint8Array {
   const ts: bigint[] = []
   const station: string[] = []
   const device: number[] = []
@@ -80,7 +82,7 @@ function shard(scale = 1, tsType: 'INT64' | 'TIMESTAMP' = 'INT64'): Uint8Array {
       { name: 'device_id', type: 'INT32', data: device },
       { name: 'value', type: 'INT32', data: value },
     ],
-    rowGroupSize: 2500,
+    rowGroupSize,
     statistics: true,
   }))
 }
@@ -182,7 +184,7 @@ const count = (table: string): number =>
   (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n
 
 describe('D1RowGroupIndex.schemaSql', () => {
-  test('three WITHOUT ROWID tables', () => {
+  test('four WITHOUT ROWID tables', () => {
     expect(D1RowGroupIndex.schemaSql({ scope: 'x' }).map(s => s.split('\n'))).toEqual([
       [
         'CREATE TABLE IF NOT EXISTS "pyramid_rg_files" (',
@@ -212,6 +214,17 @@ describe('D1RowGroupIndex.schemaSql', () => {
         '  stats TEXT NOT NULL,',
         '  chunks TEXT NOT NULL,',
         '  PRIMARY KEY (scope, key, rg)',
+        ') WITHOUT ROWID',
+      ],
+      [
+        'CREATE TABLE IF NOT EXISTS "pyramid_rg_fences" (',
+        '  scope TEXT NOT NULL,',
+        '  key TEXT NOT NULL,',
+        '  etag TEXT NOT NULL,',
+        '  col TEXT NOT NULL,',
+        '  lo NOT NULL,',
+        '  rg INTEGER NOT NULL,',
+        '  PRIMARY KEY (scope, key, etag, col, lo, rg)',
         ') WITHOUT ROWID',
       ],
     ])
@@ -453,5 +466,255 @@ describe('D1RowGroupIndex', () => {
     db.exec('DELETE FROM pyramid_shards')
     expect(await index.pruneOrphans()).toEqual([KEY])
     expect([count('pyramid_rg_files'), count('pyramid_row_groups'), count('pyramid_rg_schemas')]).toEqual([0, 0, 0])
+  })
+})
+
+// Fences (`fences: true`, specs/done/row-group-fences.md): a sorted shard's row
+// groups are seeked, not scanned; lookups select exactly what scans do.
+describe('D1RowGroupIndex fences', () => {
+  // 40 row groups of 250 rows; every column is fenced.
+  const RG = 250
+  const fenced = () => setup(shard(1, 'INT64', RG))
+  const station = (i: number) => `s${i.toString().padStart(5, '0')}`
+  const rgsOf250 = (hit: IndexedFile): number[] =>
+    hit.metadata.row_groups.map(g => Number(g.columns[2]!.meta_data!.statistics!.min_value) / RG)
+  const all = Array.from({ length: 40 }, (_, i) => i)
+  const many = MANY.map(station)
+
+  // [name, query, row groups selected]
+  const FENCE_QUERIES: [string, Query, number[]][] = [
+    ['one station', { filters: [{ col: 'station_id', values: ['s01234'] }] }, [4]],
+    ['stations in 3 row groups', { filters: [{ col: 'station_id', values: ['s09999', 's00007', 's05000'] }] }, [0, 20, 39]],
+    ['3 values in one row group (overlapping spans)', { filters: [{ col: 'station_id', values: ['s01000', 's01001', 's01249'] }] }, [4]],
+    ['values at a row-group boundary', { filters: [{ col: 'device_id', values: [249, 250] }] }, [0, 1]],
+    ['a numeric range', { filters: [{ col: 'device_id', range: { min: 1000, max: 1600 } }] }, [4, 5, 6]],
+    ['an inverted range', { filters: [{ col: 'device_id', range: { min: 1600, max: 1000 } }] }, []],
+    ['a bin range (no filters)', range(BASE + 1000 * MIN, BASE + 1250 * MIN), [4]],
+    ['a bin range and a filter (the filter is seeked)', { ...range(BASE, BASE + 10_000 * MIN), filters: [{ col: 'device_id', values: [7777] }] }, [31]],
+    ['values above the shard', { filters: [{ col: 'station_id', values: ['zzz'] }] }, []],
+    ['values below the shard', { filters: [{ col: 'station_id', values: ['a'] }] }, []],
+    ['a NaN value among numbers', { filters: [{ col: 'device_id', values: [NaN, 5000] }] }, [20]],
+    ['16 values, too many ranges for 40 row groups: scanned', { filters: [{ col: 'device_id', values: Array.from({ length: 16 }, (_, i) => i * 600) }] }, [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 33, 36]],
+    // The seek form, with its predicates twice, is too long for one
+    // statement: scanned, with the predicates a scan has.
+    ['1,250 values: scanned', { filters: [{ col: 'station_id', values: many }] }, [...all.slice(10, 20), ...all.slice(30, 40)]],
+    ['numeric values against string stats: scanned', { filters: [{ col: 'station_id', values: [7] }] }, all],
+    ['values of mixed types: scanned', { filters: [{ col: 'station_id', values: ['s00007', 7] as unknown as string[] }] }, all],
+    ['an infinite range bound: scanned', { filters: [{ col: 'device_id', range: { min: -Infinity, max: 300 } }] }, [0, 1]],
+    ['empty values', { filters: [{ col: 'station_id', values: [] }] }, []],
+    ['a first filter on a column the shard lacks: scanned', { filters: [{ col: 'nope', values: ['x'] }, { col: 'station_id', values: ['s01234'] }] }, [4]],
+  ]
+
+  test.each(FENCE_QUERIES)('%s: selects the row groups a scan does; rows equal the footer path\'s', async (_name, query, rgs) => {
+    const { inner, storage, calls, d1, errors } = await fenced()
+    const index = new D1RowGroupIndex(d1, { fences: true, onError: e => errors.push(['?', String(e), []]) })
+    const footerRows = await fetchShardData(inner, KEY, query)
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })   // fill
+    const hit = (await index.lookup([KEY], query)).get(KEY)!
+    expect(rgsOf250(hit)).toEqual(rgs)
+    expect(hit).toEqual((await new D1RowGroupIndex(d1).lookup([KEY], query)).get(KEY))
+    expect(await fetchShardData(storage, KEY, { ...query, rowGroupIndex: index })).toEqual(footerRows)
+    expect(calls.head).toBe(0)
+    expect(errors).toEqual([])
+  })
+
+  test('a fill writes each sorted column\'s fences, keyed by the etag, in the fill\'s batch', async () => {
+    const { inner, d1, batches } = await fenced()
+    await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1, { fences: true }) })
+    const etag = (await inner.head(KEY))!.etag
+    expect(batches).toEqual([7])   // 3 deletes, schema, row groups, fences, files row
+    expect(db.prepare('SELECT col, count(*) AS n, min(lo) AS lo, max(etag) AS etag FROM pyramid_rg_fences GROUP BY col ORDER BY col').all()).toEqual([
+      { col: 'device_id', n: 40, lo: 0, etag },
+      { col: 'station_id', n: 40, lo: 's00000', etag },
+      { col: 'ts', n: 40, lo: BASE, etag },
+      { col: 'value', n: 40, lo: 0, etag },
+    ])
+    expect(db.prepare(`SELECT rg, lo FROM pyramid_rg_fences WHERE col = 'station_id' AND rg IN (1, 39) ORDER BY rg`).all()).toEqual([
+      { rg: 1, lo: 's00250' },
+      { rg: 39, lo: 's09750' },
+    ])
+  })
+
+  test('without fences: true, a fill writes none and a lookup scans', async () => {
+    const { inner, d1, batches } = await fenced()
+    const index = new D1RowGroupIndex(d1)
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    expect([batches, count('pyramid_rg_fences')]).toEqual([[5], 0])
+    expect(index.lookupStatement([KEY], FENCE_QUERIES[0]![1]).sql.startsWith('SELECT f.key')).toBe(true)
+  })
+
+  // Per value range, two seeks on the fences' primary key; the row groups
+  // between them by the row groups' primary key. The files row's `ft` probe
+  // reads one fence; `v` is read only for files rows to seek (fs first).
+  test('the lookup seeks the fences, then the row groups between them', async () => {
+    const { inner, d1 } = await fenced()
+    const index = new D1RowGroupIndex(d1, { fences: true })
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    const { sql, binds } = index.lookupStatement([KEY, 'other.parquet'], FENCE_QUERIES[0]![1])
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...binds as Bind[]) as { detail: string }[]).map(r => r.detail)
+    expect(plan).toEqual([
+      'COMPOUND QUERY',
+      'LEFT-MOST SUBQUERY',
+      'MATERIALIZE fs',
+      'SEARCH f USING PRIMARY KEY (scope=? AND key=?)',
+      'LIST SUBQUERY 2',
+      'SCAN json_each VIRTUAL TABLE INDEX 1:',
+      'CORRELATED SCALAR SUBQUERY 1',
+      'SEARCH x USING PRIMARY KEY (scope=? AND key=? AND etag=? AND col=?)',
+      'SCAN fs',
+      'UNION ALL',
+      'MATERIALIZE sp',
+      'MATERIALIZE v',
+      'SCAN CONSTANT ROW',
+      'SCAN fs',
+      'SCAN v',
+      'CORRELATED SCALAR SUBQUERY 5',
+      'SEARCH x USING PRIMARY KEY (scope=? AND key=? AND etag=? AND col=? AND lo<?)',
+      'CORRELATED SCALAR SUBQUERY 6',
+      'SEARCH x USING PRIMARY KEY (scope=? AND key=? AND etag=? AND col=? AND lo<?)',
+      'SCAN sp',
+      'SEARCH r USING PRIMARY KEY (scope=? AND key=? AND rg>? AND rg<?)',
+      'UNION ALL',
+      'SCAN fs',
+      'SEARCH r USING PRIMARY KEY (scope=? AND key=?)',
+    ])
+  })
+
+  // A row group without stats passes every predicate, so any lookup that
+  // reads it selects it: one outside the seeked span isn't read.
+  test('a seeked lookup reads only its spans; one with too many ranges for the shard scans', async () => {
+    const { inner, d1 } = await fenced()
+    const index = new D1RowGroupIndex(d1, { fences: true })
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    db.exec(`UPDATE pyramid_row_groups SET stats = '{}' WHERE rg = 20`)
+    const select = async (values: number[]) => {
+      const { sql, binds } = index.lookupStatement([KEY], { filters: [{ col: 'device_id', values }] })
+      const rows = db.prepare(sql).all(...binds as Bind[]) as { rg: number | null }[]
+      return [...new Set(rows.flatMap(r => r.rg === null ? [] : [r.rg]))].sort((a, b) => a - b)
+    }
+    const six = [1234, 1300, 2000, 3000, 9000, 9999]   // 40 row groups > 6 × 6 values: seeked
+    const seven = [...six, 9500]                       // 40 ≤ 6 × 7: scanned
+    expect([await select([1234]), await select(six), await select(seven)]).toEqual([
+      [4],
+      [4, 5, 8, 12, 36, 39],
+      [4, 5, 8, 12, 20, 36, 38, 39],
+    ])
+  })
+
+  // Merged neighbors can span the row groups between them, so the gate
+  // counts a values filter's distinct values, not the ranges they merge
+  // into: 17 values (16 ranges) on 100 row groups scan.
+  test('a shard is seeked when it has more row groups than 6 × the distinct values', async () => {
+    const { inner, d1 } = await setup(shard(1, 'INT64', 100))
+    const index = new D1RowGroupIndex(d1, { fences: true })
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    db.exec(`UPDATE pyramid_row_groups SET stats = '{}' WHERE rg = 50`)
+    const select = async (values: number[]) => {
+      const { sql, binds } = index.lookupStatement([KEY], { filters: [{ col: 'device_id', values }] })
+      const rows = db.prepare(sql).all(...binds as Bind[]) as { rg: number | null }[]
+      return [...new Set(rows.flatMap(r => r.rg === null ? [] : [r.rg]))].sort((a, b) => a - b)
+    }
+    const values = (n: number) => Array.from({ length: n }, (_, i) => 400 + i)   // all in row group 4
+    expect([await select(values(16)), await select(values(17))]).toEqual([[4], [4, 50]])
+  })
+
+  test('fences of another etag are never seeked', async () => {
+    const { inner, d1 } = await fenced()
+    const index = new D1RowGroupIndex(d1, { fences: true })
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    // Stale fences that would select nothing, were they seeked.
+    db.exec(`UPDATE pyramid_rg_fences SET etag = 'stale', lo = 'zzz' WHERE col = 'station_id'`)
+    const query = FENCE_QUERIES[0]![1]
+    expect(rgsOf250((await index.lookup([KEY], query)).get(KEY)!)).toEqual([4])
+  })
+
+  test('a refill without fences (an older writer) leaves the old etag\'s fences unseeked', async () => {
+    const { inner, storage, d1, errors } = await fenced()
+    await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1, { fences: true }) })
+    await inner.put(KEY, shard(2, 'INT64', RG))
+    await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1) })   // refill, no fences
+    const etag2 = (await inner.head(KEY))!.etag
+    expect(db.prepare('SELECT etag FROM pyramid_rg_files').all()).toEqual([{ etag: etag2 }])
+    expect(db.prepare('SELECT count(*) AS n FROM pyramid_rg_fences WHERE etag = ?').get(etag2)).toEqual({ n: 0 })
+    const query = { filters: [{ col: 'value', values: [2 * 1234] }] }
+    const index = new D1RowGroupIndex(d1, { fences: true, onError: e => errors.push(['?', String(e), []]) })
+    expect(await fetchShardData(storage, KEY, { ...query, rowGroupIndex: index })).toEqual(await fetchShardData(inner, KEY, query))
+    expect(rgsOf250((await index.lookup([KEY], query)).get(KEY)!)).toEqual([4])
+    expect(errors).toEqual([])
+  })
+
+  test('the statements, run one at a time, never leave a files row without all its fences', async () => {
+    const { inner, d1 } = await fenced()
+    const index = new D1RowGroupIndex(d1, { fences: true })
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })   // an earlier fill
+    const fill = (await rowGroupFill(KEY, { ...(await indexedFile(inner)), etag: 'e2' }, { fillChunkBytes: 2000 }))!
+    const states: [number, number][] = []
+    for (const { sql, binds } of index.fillStatements(fill)) {
+      db.prepare(sql).run(...binds as Bind[])
+      states.push([count('pyramid_rg_files'), count('pyramid_rg_fences')])
+    }
+    expect(fill.fences!.length).toBeGreaterThan(1)
+    expect(states.at(-1)).toEqual([1, 160])
+    expect(states.slice(0, -1).every(([files]) => files === 0)).toBe(true)
+  })
+
+  test('drop deletes a key\'s fences too', async () => {
+    const { inner, d1 } = await fenced()
+    const index = new D1RowGroupIndex(d1, { fences: true })
+    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    await index.drop([KEY])
+    expect([count('pyramid_rg_files'), count('pyramid_row_groups'), count('pyramid_rg_fences')]).toEqual([0, 0, 0])
+  })
+
+  // Shards built from stats alone (no parquet): sorted text and number
+  // columns with runs of equal values across row groups, non-ASCII and
+  // astral text, integers and reals; queries of random values and ranges.
+  // A seeking lookup selects exactly the row groups a scan does.
+  test('random sorted shards and queries: seeks select what scans do', async () => {
+    let seed = 7
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!
+    const ALPHABET = ['a', 'b', 'é', 'z', '☃', '\uffff', '😀']
+    const word = () => Array.from({ length: 1 + Math.floor(rand() * 3) }, () => pick(ALPHABET)).join('')
+    const utf8 = new TextEncoder()
+    const byUtf8 = (a: string, b: string) => Buffer.compare(utf8.encode(a), utf8.encode(b))
+    const { d1 } = await setup()
+    const scan = new D1RowGroupIndex(d1)
+    const seek = new D1RowGroupIndex(d1, { fences: true })
+    const schema: IndexSchema = {
+      schema: [
+        { name: 'schema', num_children: 2 },
+        { name: 't', type: 'BYTE_ARRAY' },
+        { name: 'n', type: 'DOUBLE' },
+      ] as IndexSchema['schema'],
+      codecs: ['UNCOMPRESSED', 'UNCOMPRESSED'],
+    }
+    let checked = 0, seeked = 0
+    for (let shard = 0; shard < 12; shard++) {
+      const nRgs = 8 + Math.floor(rand() * 60)
+      const texts = Array.from({ length: nRgs * 3 }, word).sort(byUtf8)
+      const nums = Array.from({ length: nRgs * 3 }, () => Math.round(rand() * 100) / (rand() < 0.5 ? 1 : 4)).sort((a, b) => a - b)
+      const groups: IndexedRowGroup[] = Array.from({ length: nRgs }, (_, rg) => ({
+        rg, rowStart: 3 * rg, numRows: 3, chunks: [0, 1, 1],
+        stats: { t: [texts[3 * rg]!, texts[3 * rg + 2]!], n: [nums[3 * rg]!, nums[3 * rg + 2]!] },
+      }))
+      const key = `k${shard}`
+      const fill = (await rowGroupFill(key, { etag: 'e', size: 1, metadata: syntheticMetadata(schema, groups) }))!
+      expect(fill.fences!.length).toBeGreaterThan(0)
+      await seek.put(fill)
+      for (let q = 0; q < 40; q++) {
+        const n = 1 + Math.floor(rand() * 5)
+        const query: Query = rand() < 0.5
+          ? { filters: [{ col: 't', values: Array.from({ length: n }, word) }] }
+          : rand() < 0.5
+            ? { filters: [{ col: 'n', values: Array.from({ length: n }, () => Math.round(rand() * 100) / 4) }] }
+            : { filters: [{ col: 'n', range: { min: rand() * 100, max: rand() * 100 } }] }
+        const [a, b] = await Promise.all([seek.lookup([key], query), scan.lookup([key], query)])
+        expect(a).toEqual(b)
+        checked++
+        if (seek.lookupStatement([key], query).sql.startsWith('WITH')) seeked++
+      }
+    }
+    expect([checked, seeked]).toEqual([480, 480])
   })
 })

@@ -8,7 +8,7 @@ export { getMonoid, stateColumns } from './monoids.js';
 export { stitch } from './stitch.js';
 export { pivotTallToHistogram } from './pivot.js';
 export { fetchShardData, fillFromStorage, parquetBackend } from './fetch.js';
-export { chunkRanges, compactChunks, checkFooterThresholds, DEFAULT_FILL_CHUNK_BYTES, DEFAULT_INDEX_MIN_FOOTER_BYTES, fingerprint, indexEntry, memRowGroupIndex, rowGroupFill, schemaJson, syntheticMetadata, } from './row-group-index.js';
+export { chunkRanges, compactChunks, checkFooterThresholds, DEFAULT_FILL_CHUNK_BYTES, DEFAULT_INDEX_MIN_FOOTER_BYTES, fences, fingerprint, indexEntry, MIN_FENCE_RGS, memRowGroupIndex, rowGroupFill, schemaJson, syntheticMetadata, } from './row-group-index.js';
 export { validateLadders } from './ladder.js';
 export { CachedShardIndex, WATERMARK_KEY_SEPARATOR, decodeWatermarkKey, encodeWatermarkKey, matchesListShardsFilter, } from './shard-index.js';
 export { listExpectedShards, listMissingShards } from './gap-discovery.js';

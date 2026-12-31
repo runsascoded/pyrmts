@@ -100,6 +100,9 @@ export interface RowGroupFill {
      * arrays of them: one INSERT each, each within about `fillChunkBytes`
      * (or one row group, if that is longer). */
     rowGroups: string[];
+    /** Fenced columns' fences (`fences`), each `[col, rg, min]`, chunked like
+     * `rowGroups`. Absent when no column is fenced. */
+    fences?: string[];
 }
 export interface RowGroupFillOptions {
     /** Columns whose min/max are kept (default: every column). */
@@ -112,6 +115,16 @@ export interface RowGroupFillOptions {
     fillChunkBytes?: number;
 }
 export declare const DEFAULT_FILL_CHUNK_BYTES: number;
+/** Shards with fewer row groups get no fences: scanning them costs about as
+ * many D1 rows as seeking them. */
+export declare const MIN_FENCE_RGS = 8;
+/** The shard's fences: `[col, rg, min]` for each fenced column (in stats key
+ * order) and row group. A column is fenced when there are at least
+ * `MIN_FENCE_RGS` row groups, each has its stats, all strings or all numbers,
+ * and `min₀ ≤ max₀ ≤ min₁ ≤ max₁ ≤ …` in SQLite's order. A lookup then finds
+ * the row groups that can hold a value range by seeking the mins
+ * (`specs/done/row-group-fences.md`). */
+export declare function fences(rowGroups: readonly IndexedRowGroup[]): [string, number, StatValue][];
 /** Footers at least this long are indexed when written (Python's
  * `RowGroupIndexer`), unless a config's `rowGroupIndex.indexMinFooterBytes`
  * says otherwise. A Worker parsing a footer builds an object graph ~10× its

@@ -15,7 +15,7 @@ export { pivotTallToHistogram } from './pivot.js';
 export type { PivotTallToHistogramOptions } from './pivot.js';
 export { fetchShardData, fillFromStorage, parquetBackend } from './fetch.js';
 export type { CachedMetadata, FetchOptions, FetchTrace, MetadataCache } from './fetch.js';
-export { chunkRanges, compactChunks, checkFooterThresholds, DEFAULT_FILL_CHUNK_BYTES, DEFAULT_INDEX_MIN_FOOTER_BYTES, fingerprint, indexEntry, memRowGroupIndex, rowGroupFill, schemaJson, syntheticMetadata, } from './row-group-index.js';
+export { chunkRanges, compactChunks, checkFooterThresholds, DEFAULT_FILL_CHUNK_BYTES, DEFAULT_INDEX_MIN_FOOTER_BYTES, fences, fingerprint, indexEntry, MIN_FENCE_RGS, memRowGroupIndex, rowGroupFill, schemaJson, syntheticMetadata, } from './row-group-index.js';
 export type { CompactChunks, IndexEntry, IndexSchema, IndexedFile, IndexedRowGroup, MemRowGroupIndexOptions, RowGroupIndex, RowGroupFill, RowGroupFillOptions, RowGroupIndexPhase, RowGroupQuery, StatValue, } from './row-group-index.js';
 export { validateLadders } from './ladder.js';
 export type { ValidatedTierLadder } from './ladder.js';

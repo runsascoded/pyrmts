@@ -100,6 +100,69 @@ export function indexEntry(metadata, statsCols) {
     return { schemaJson: schemaJson({ schema: metadata.schema, codecs }), rowGroups };
 }
 export const DEFAULT_FILL_CHUNK_BYTES = 512 * 1024;
+/** Shards with fewer row groups get no fences: scanning them costs about as
+ * many D1 rows as seeking them. */
+export const MIN_FENCE_RGS = 8;
+const utf8 = new TextEncoder();
+// SQLite's order for a stat bound: numbers numerically, strings by UTF-8 bytes
+// (BINARY collation), which isn't JS's UTF-16 order.
+function compareStat(a, b) {
+    if (typeof a === 'number')
+        return a - b;
+    const x = utf8.encode(a), y = utf8.encode(b);
+    const n = Math.min(x.length, y.length);
+    for (let i = 0; i < n; i++)
+        if (x[i] !== y[i])
+            return x[i] - y[i];
+    return x.length - y.length;
+}
+/** The shard's fences: `[col, rg, min]` for each fenced column (in stats key
+ * order) and row group. A column is fenced when there are at least
+ * `MIN_FENCE_RGS` row groups, each has its stats, all strings or all numbers,
+ * and `min₀ ≤ max₀ ≤ min₁ ≤ max₁ ≤ …` in SQLite's order. A lookup then finds
+ * the row groups that can hold a value range by seeking the mins
+ * (`specs/done/row-group-fences.md`). */
+export function fences(rowGroups) {
+    const out = [];
+    if (rowGroups.length < MIN_FENCE_RGS)
+        return out;
+    for (const col of Object.keys(rowGroups[0].stats)) {
+        const type = typeof rowGroups[0].stats[col][0];
+        let prev;
+        const fenced = rowGroups.every(g => {
+            const s = g.stats[col];
+            if (s === undefined || typeof s[0] !== type || typeof s[1] !== type)
+                return false;
+            const ok = (prev === undefined || compareStat(prev, s[0]) <= 0) && compareStat(s[0], s[1]) <= 0;
+            prev = s[1];
+            return ok;
+        });
+        if (fenced)
+            for (const g of rowGroups)
+                out.push([col, g.rg, g.stats[col][0]]);
+    }
+    return out;
+}
+// JSON values joined into JSON arrays of at most about `limit` UTF-16 code
+// units each (one value, if that is longer).
+function jsonChunks(values, limit) {
+    const out = [];
+    let chunk = [];
+    let bytes = 0;
+    for (const v of values) {
+        const json = JSON.stringify(v);
+        if (bytes > 0 && bytes + json.length > limit) {
+            out.push(`[${chunk.join(',')}]`);
+            chunk = [];
+            bytes = 0;
+        }
+        chunk.push(json);
+        bytes += json.length + 1;
+    }
+    if (chunk.length > 0)
+        out.push(`[${chunk.join(',')}]`);
+    return out;
+}
 /** Footers at least this long are indexed when written (Python's
  * `RowGroupIndexer`), unless a config's `rowGroupIndex.indexMinFooterBytes`
  * says otherwise. A Worker parsing a footer builds an object graph ~10× its
@@ -121,25 +184,7 @@ export async function rowGroupFill(key, file, opts = {}) {
     if (entry === null)
         return null;
     const limit = opts.fillChunkBytes ?? DEFAULT_FILL_CHUNK_BYTES;
-    const rowGroups = [];
-    let chunk = [];
-    let bytes = 0;
-    const flush = () => {
-        if (chunk.length === 0)
-            return;
-        rowGroups.push(`[${chunk.join(',')}]`);
-        chunk = [];
-        bytes = 0;
-    };
-    for (const g of entry.rowGroups) {
-        const json = JSON.stringify([g.rg, g.rowStart, g.numRows, g.stats, g.chunks]);
-        if (bytes > 0 && bytes + json.length > limit)
-            flush();
-        chunk.push(json);
-        bytes += json.length + 1;
-    }
-    flush();
-    return {
+    const fill = {
         key,
         etag: file.etag,
         size: file.size,
@@ -147,8 +192,12 @@ export async function rowGroupFill(key, file, opts = {}) {
         fp: await fingerprint(entry.schemaJson),
         nRgs: entry.rowGroups.length,
         filledAt: (opts.now ?? Date.now)(),
-        rowGroups,
+        rowGroups: jsonChunks(entry.rowGroups.map(g => [g.rg, g.rowStart, g.numRows, g.stats, g.chunks]), limit),
     };
+    const f = fences(entry.rowGroups);
+    if (f.length > 0)
+        fill.fences = jsonChunks(f, limit);
+    return fill;
 }
 /** A `FileMetaData` over `rowGroups` (some of a shard's, in order), enough
  * for hyparquet to read them and for `fetchShardData` to prune them. Each

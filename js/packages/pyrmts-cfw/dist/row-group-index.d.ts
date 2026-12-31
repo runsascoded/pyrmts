@@ -8,6 +8,11 @@ export interface D1RowGroupIndexOptions {
     filesTable?: string;
     schemasTable?: string;
     rowGroupsTable?: string;
+    fencesTable?: string;
+    /** Write fills' fences (`RowGroupFill.fences`), drop them with their keys,
+     * and seek fenced shards' row groups instead of scanning them. Create the
+     * fences table (`schemaSql()`) first. Default false: fences are ignored. */
+    fences?: boolean;
     /** Columns whose min/max are kept, and so can prune (default: every column). */
     statsCols?: readonly string[];
     /** Fill policy, e.g. skip churned tip shards (default: fill everything indexable). */
@@ -23,6 +28,15 @@ export interface D1RowGroupIndexOptions {
      * (selecting more row groups, never fewer). Default 90 KB. */
     lookupSqlBytes?: number;
 }
+/** A seek merges a values filter's values into at most this many ranges. */
+export declare const MAX_SEEK_RANGES = 16;
+/** D1 rows a seek costs per value range (measured in Miniflare: 6 per range,
+ * plus 7; a scan from the seeking statement costs the row groups plus 8). A
+ * shard is seeked when it has more row groups than this times the filter's
+ * distinct values, not its merged ranges: merged neighbors can span the row
+ * groups between them, so spread-out values would cost more seeked than
+ * scanned (`specs/done/row-group-fences.md`). */
+export declare const SEEK_ROWS_PER_RANGE = 6;
 export declare class D1RowGroupIndex implements RowGroupIndex {
     private readonly db;
     private readonly opts;
@@ -30,6 +44,7 @@ export declare class D1RowGroupIndex implements RowGroupIndex {
     private readonly files;
     private readonly schemas;
     private readonly rowGroups;
+    private readonly fences;
     constructor(db: D1Like, opts?: D1RowGroupIndexOptions);
     onError(e: unknown, phase: RowGroupIndexPhase, keys: readonly string[]): void;
     static schemaSql(opts?: D1RowGroupIndexOptions): string[];
@@ -39,6 +54,7 @@ export declare class D1RowGroupIndex implements RowGroupIndex {
         sql: string;
         binds: unknown[];
     };
+    private seekSql;
     lookup(keys: readonly string[], query: RowGroupQuery): Promise<Map<string, IndexedFile>>;
     private loadSchemas;
     fill(key: string, file: IndexedFile): Promise<void>;
@@ -46,12 +62,13 @@ export declare class D1RowGroupIndex implements RowGroupIndex {
      * e.g. one a writer sent through a proxy. `shouldFill` doesn't apply; the
      * writer decided. Throws when `fill.fp` isn't the schema's fingerprint. */
     put(fill: RowGroupFill): Promise<void>;
-    /** A fill's statements, in order: the files row and row groups deleted,
-     * the schema inserted if new, the row groups inserted (one statement per
-     * `fill.rowGroups` element), the files row inserted. Run as one batch (D1
-     * runs a binding's batch as a transaction). Were they run one at a time,
-     * a reader would still never see a files row without all its row groups:
-     * the files row goes first and comes back last. */
+    /** A fill's statements, in order: the files row and row groups (and, with
+     * `fences`, the key's fences) deleted, the schema inserted if new, the row
+     * groups inserted (one statement per `fill.rowGroups` element), the fences
+     * inserted (one per `fill.fences` element), the files row inserted. Run as
+     * one batch (D1 runs a binding's batch as a transaction). Were they run one
+     * at a time, a reader would still never see a files row without all its
+     * row groups and fences: the files row goes first and comes back last. */
     fillStatements(fill: RowGroupFill): {
         sql: string;
         binds: unknown[];

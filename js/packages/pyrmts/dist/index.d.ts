@@ -2,7 +2,7 @@ export type { Axis, Bin, ColumnFilter, Dim, Duration, FetchOptionsBase, GetRange
 export { EtagConflict, FooterTooLarge, NotSupported, PlanLimitError } from './types.js';
 export type { PlanLimits } from './types.js';
 export type { PyramidCoverRung, PyramidCoverSegment, PyramidCoverStatus, PyramidTierCoverStatus, } from './cover-status.js';
-export { addSpan, binsInRange, ceilToSpan, floorToSpan, formatPeriod, maxShardSpanMs, nominalMs, parseDuration, shardPeriodsCovering, } from './axis.js';
+export { addSpan, binsInRange, ceilToSpan, floorToSpan, formatPeriod, isDuration, maxShardSpanMs, nominalMs, parseDuration, shardPeriodsCovering, } from './axis.js';
 export { shardBuildableAt, sourceTierFor } from './cascade-source.js';
 export type { ParsedTimeSpan } from './axis.js';
 export { DEFAULT_AUTO_MULTIPLIER, listShardsForPlan, planQuery, planQueryFromIndex, planQueryFromInventory, } from './planner.js';
@@ -33,7 +33,7 @@ export { ManifestShardIndex } from './manifest-shard-index.js';
 export type { ManifestShardIndexOptions } from './manifest-shard-index.js';
 export { httpStorage, memStorage } from './storage.js';
 export type { HttpStorageOptions } from './storage.js';
-export { parsePyramidYaml, pyramidFromConfig } from './yaml.js';
+export { alwaysIndexed, parsePyramidYaml, pyramidFromConfig, shardRung } from './yaml.js';
 export type { PyramidConfig, RowGroupIndexConfig } from './yaml.js';
 export { SCAN_COL, SCAN_HI, SCAN_LO, identities, keyStateCols, seriesAcrossGroups, seriesFor, } from './multiscan.js';
 export type { MultiScan, MultiScanEncoder, MultiScanIndexEntry, SeriesPoint, State, } from './multiscan.js';

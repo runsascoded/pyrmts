@@ -1,7 +1,7 @@
 // pyrmts — multi-scale timeseries pyramids.
 // See ../../../../SPEC.md.
 export { EtagConflict, FooterTooLarge, NotSupported, PlanLimitError } from './types.js';
-export { addSpan, binsInRange, ceilToSpan, floorToSpan, formatPeriod, maxShardSpanMs, nominalMs, parseDuration, shardPeriodsCovering, } from './axis.js';
+export { addSpan, binsInRange, ceilToSpan, floorToSpan, formatPeriod, isDuration, maxShardSpanMs, nominalMs, parseDuration, shardPeriodsCovering, } from './axis.js';
 export { shardBuildableAt, sourceTierFor } from './cascade-source.js';
 export { DEFAULT_AUTO_MULTIPLIER, listShardsForPlan, planQuery, planQueryFromIndex, planQueryFromInventory, } from './planner.js';
 export { getMonoid, stateColumns } from './monoids.js';
@@ -20,7 +20,7 @@ export { ManifestShardIndex } from './manifest-shard-index.js';
 // `pyrmts/test-utils` so consumers importing the main module don't pull
 // vitest into their runtime bundle.
 export { httpStorage, memStorage } from './storage.js';
-export { parsePyramidYaml, pyramidFromConfig } from './yaml.js';
+export { alwaysIndexed, parsePyramidYaml, pyramidFromConfig, shardRung } from './yaml.js';
 export { SCAN_COL, SCAN_HI, SCAN_LO, identities, keyStateCols, seriesAcrossGroups, seriesFor, } from './multiscan.js';
 export { buildQueryUrl, fetchPyramidQuery } from './query.js';
 export const VERSION = '0.0.0';

@@ -4,6 +4,7 @@ export interface ParsedTimeSpan {
     unit: TimeUnit;
 }
 export declare function parseDuration(s: Duration | string): ParsedTimeSpan;
+export declare function isDuration(s: string): boolean;
 export declare function fixedDurationMs(d: Duration | string): number;
 export declare function maxShardSpanMs(shard: Shard | string): number | undefined;
 export declare function addSpan(t: Date, span: ParsedTimeSpan): Date;

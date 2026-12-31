@@ -15,10 +15,10 @@ from pyrmts import (
     D1RowGroupIndexSink,
     FsStorage,
     IndexingStorage,
-    RowGroupIndexer,
     S3Storage,
     parse_pyramid_yaml,
     pyramid_from_config,
+    row_group_indexer,
 )
 # Safe at module scope: `batch` defers its boto3 import to `_clients()`, so
 # this costs nothing for consumers without the `[batch]` extra.
@@ -73,7 +73,8 @@ def _load_pyramid(config_path: str, fs_root: str | None, *, writes: bool = False
     `rowGroupIndex` block, the storage indexes what is written (through the
     `--rgi-sink`), and a missing sink is an error: shards over
     `indexMinFooterBytes` would otherwise land unindexed, and serving
-    refuses those over `maxFooterBytes`."""
+    refuses those over `maxFooterBytes`. Shards the block's
+    `alwaysIndexShards` covers are indexed at any footer size."""
     cfg = parse_pyramid_yaml(_read_config(config_path))
     storage = _config_storage(cfg, fs_root)
     rgi = cfg.row_group_index
@@ -85,12 +86,7 @@ def _load_pyramid(config_path: str, fs_root: str | None, *, writes: bool = False
                 f"so written shards are indexed, or `--rgi-sink none` to write without indexing"
             )
         if sink_spec != 'none':
-            storage = IndexingStorage(storage, RowGroupIndexer(
-                _open_rgi_sink(sink_spec),
-                stats_cols=rgi.statsCols,
-                index_min_footer_bytes=rgi.indexMinFooterBytes,
-                **({} if rgi.fillChunkBytes is None else {'fill_chunk_bytes': rgi.fillChunkBytes}),
-            ))
+            storage = IndexingStorage(storage, row_group_indexer(cfg, _open_rgi_sink(sink_spec)))
     return pyramid_from_config(cfg, storage)
 
 

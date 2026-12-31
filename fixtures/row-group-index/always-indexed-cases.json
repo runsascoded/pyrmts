@@ -1,0 +1,135 @@
+{
+  "_doc": "Keys → (rung, always indexed) under each config, checked by `test_yaml.py` and `yaml.test.ts` (`shard_rung` / `shardRung`, `always_indexed` / `alwaysIndexed`). See `specs/always-index-shards.md`.",
+  "configs": [
+    {
+      "name": "shard placeholder",
+      "yaml": "storage: { type: fs, root: /tmp, key: 'a/{tier}/{shard}/{period}.parquet' }\ndims: [{ name: cell, type: string }]\nmetrics: [{ name: n, monoid: count }]\ntiers:\n  - { name: 1m, bin: 1min, shards: [5min, 1h, 12h], lambda_shards: [1d, 2d] }\n  - { name: 1h, bin: 1h, shards: [1d, 4d, 32d] }\n  - { name: mo, bin: 1d, shards: [1mo, 1y] }\nrowGroupIndex: { indexMinFooterBytes: 262144, maxFooterBytes: 1048576, alwaysIndexShards: 1d }\n",
+      "keys": [
+        [
+          "a/1m/5min/2026-01-01T00:05.parquet",
+          "5min",
+          false
+        ],
+        [
+          "a/1m/12h/2026-01-01T12.parquet",
+          "12h",
+          false
+        ],
+        [
+          "a/1m/1d/2026-01-01.parquet",
+          "1d",
+          true
+        ],
+        [
+          "a/1m/2d/2026-01-01.parquet",
+          "2d",
+          true
+        ],
+        [
+          "a/1h/32d/2026-01-01.parquet",
+          "32d",
+          true
+        ],
+        [
+          "a/mo/1mo/2026-01.parquet",
+          "1mo",
+          true
+        ],
+        [
+          "a/mo/1y/2026.parquet",
+          "1y",
+          true
+        ],
+        [
+          "a/x/1run/0.parquet",
+          "1run",
+          false
+        ],
+        [
+          "b/1h/1d/2026-01-01.parquet",
+          null,
+          false
+        ],
+        [
+          "a/1h/1d/extra/2026-01-01.parquet",
+          null,
+          false
+        ],
+        [
+          "a/1h/1d/2026-01-01.json",
+          null,
+          false
+        ]
+      ]
+    },
+    {
+      "name": "single-rung tiers, no shard placeholder",
+      "yaml": "storage: { type: fs, root: /tmp, key: 'p/{tier}/{period}.parquet' }\ndims: [{ name: cell, type: string }]\nmetrics: [{ name: n, monoid: count }]\ntiers:\n  - { name: m, bin: 1min, shards: [1h] }\n  - { name: h, bin: 1h, shards: [1d] }\n  - { name: d, bin: 1d, shards: [1y] }\nrowGroupIndex: { alwaysIndexShards: 1d }\n",
+      "keys": [
+        [
+          "p/m/2026-01-01T00.parquet",
+          "1h",
+          false
+        ],
+        [
+          "p/h/2026-01-01.parquet",
+          "1d",
+          true
+        ],
+        [
+          "p/d/2026.parquet",
+          "1y",
+          true
+        ],
+        [
+          "p/q/2026.parquet",
+          null,
+          false
+        ]
+      ]
+    },
+    {
+      "name": "hashed keys",
+      "yaml": "storage: { type: fs, root: /tmp, key: 'r/{tier}/{shard}/{period}.{hash:12}.parquet' }\ndims: [{ name: cell, type: string }]\nmetrics: [{ name: n, monoid: count }]\ntiers:\n  - { name: 1h, bin: 1h, shards: [1d, 16d, 32d] }\nrowGroupIndex: { indexMinFooterBytes: 0, alwaysIndexShards: 32d }\n",
+      "keys": [
+        [
+          "r/1h/32d/2026-01-01.0123456789ab.parquet",
+          "32d",
+          true
+        ],
+        [
+          "r/1h/16d/2026-01-01.0123456789ab.parquet",
+          "16d",
+          false
+        ],
+        [
+          "r/1h/32d/2026-01-01.parquet",
+          null,
+          false
+        ]
+      ]
+    },
+    {
+      "name": "no alwaysIndexShards",
+      "yaml": "storage: { type: fs, root: /tmp, key: 'a/{tier}/{shard}/{period}.parquet' }\ndims: [{ name: cell, type: string }]\nmetrics: [{ name: n, monoid: count }]\ntiers:\n  - { name: 1h, bin: 1h, shards: [1d, 4d, 32d] }\nrowGroupIndex: { indexMinFooterBytes: 262144 }\n",
+      "keys": [
+        [
+          "a/1h/32d/2026-01-01.parquet",
+          "32d",
+          false
+        ]
+      ]
+    },
+    {
+      "name": "no rowGroupIndex block",
+      "yaml": "storage: { type: fs, root: /tmp, key: 'a/{tier}/{shard}/{period}.parquet' }\ndims: [{ name: cell, type: string }]\nmetrics: [{ name: n, monoid: count }]\ntiers:\n  - { name: 1h, bin: 1h, shards: [1d, 4d, 32d] }\n",
+      "keys": [
+        [
+          "a/1h/32d/2026-01-01.parquet",
+          "32d",
+          false
+        ]
+      ]
+    }
+  ]
+}

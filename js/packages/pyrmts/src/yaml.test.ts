@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, test } from 'vitest'
 import { memStorage } from './storage.js'
-import { parsePyramidYaml, pyramidFromConfig } from './yaml.js'
+import { alwaysIndexed, parsePyramidYaml, pyramidFromConfig, shardRung } from './yaml.js'
 
 const awairYaml = `
 storage:
@@ -414,5 +414,17 @@ rowGroupIndex: ${JSON.stringify(block)}
 
   test('is optional', () => {
     expect(parsePyramidYaml(rgiYaml(null)).rowGroupIndex).toBe(undefined)
+  })
+})
+
+// Shared with Python's `test_yaml.py`: each key's rung, and whether
+// `alwaysIndexShards` covers it.
+describe('alwaysIndexed', () => {
+  const { configs } = JSON.parse(readFileSync(
+    new URL('../../../../fixtures/row-group-index/always-indexed-cases.json', import.meta.url), 'utf8',
+  )) as { configs: { name: string; yaml: string; keys: [string, string | null, boolean][] }[] }
+  test.each(configs)('$name', ({ yaml, keys }) => {
+    const cfg = parsePyramidYaml(yaml)
+    expect(keys.map(([k]) => [k, shardRung(cfg, k), alwaysIndexed(cfg, k)])).toEqual(keys)
   })
 })

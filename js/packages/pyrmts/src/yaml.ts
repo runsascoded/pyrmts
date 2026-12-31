@@ -19,13 +19,15 @@
 //     - { name: raw, bin: 1min, shards: [1h, 1mo] }
 //     - { name: h1,  bin: 1h,   shards: [1d, 1mo] }
 
-import { validateKeyTemplate } from './keys.js'
+import { isDuration, nominalMs } from './axis.js'
+import { parseKey, validateKeyTemplate } from './keys.js'
 import { checkFooterThresholds, DEFAULT_INDEX_MIN_FOOTER_BYTES } from './row-group-index.js'
 import { parse as parseYaml } from 'yaml'
 import type {
   Axis,
   Bin,
   Dim,
+  Duration,
   GeoSpec,
   IdentityRollup,
   Metric,
@@ -56,12 +58,15 @@ export interface PyramidConfig {
  * (`indexMinFooterBytes ≤ maxFooterBytes`) is checked when parsed. Serving
  * passes `maxFooterBytes` to `fetchShardData` / `parquetBackend`, and
  * `statsCols` / `fillChunkBytes` to the index (`D1RowGroupIndex`); Python
- * writers index footers of at least `indexMinFooterBytes`. */
+ * writers index footers of at least `indexMinFooterBytes`, and shards in
+ * rungs at least `alwaysIndexShards` wide at any footer size
+ * (`alwaysIndexed`). */
 export interface RowGroupIndexConfig {
   indexMinFooterBytes: number
   maxFooterBytes?: number
   statsCols?: string[]
   fillChunkBytes?: number
+  alwaysIndexShards?: Duration
 }
 
 const VALID_AXES = new Set<Axis>(['time', 'step'])
@@ -322,7 +327,7 @@ function parseTiers(raw: unknown): Tier[] {
   })
 }
 
-const ROW_GROUP_INDEX_KEYS = new Set(['indexMinFooterBytes', 'maxFooterBytes', 'statsCols', 'fillChunkBytes'])
+const ROW_GROUP_INDEX_KEYS = new Set(['indexMinFooterBytes', 'maxFooterBytes', 'statsCols', 'fillChunkBytes', 'alwaysIndexShards'])
 
 // Mirrors Python's `_parse_row_group_index`.
 function parseRowGroupIndex(raw: unknown): RowGroupIndexConfig {
@@ -356,10 +361,42 @@ function parseRowGroupIndex(raw: unknown): RowGroupIndexConfig {
     }
     cfg.statsCols = statsCols
   }
+  const always = r.alwaysIndexShards
+  if (always !== undefined && always !== null) {
+    if (typeof always !== 'string' || !isDuration(always)) {
+      throw new Error(`parsePyramidYaml: rowGroupIndex.alwaysIndexShards must be a Duration, e.g. "1d" (got ${JSON.stringify(always)})`)
+    }
+    cfg.alwaysIndexShards = always as Duration
+  }
   try {
     checkFooterThresholds(cfg.indexMinFooterBytes, cfg.maxFooterBytes)
   } catch (e) {
     throw new Error(`parsePyramidYaml: rowGroupIndex: ${(e as Error).message}`)
   }
   return cfg
+}
+
+/** The shard rung `key` was written at: its `{shard}` value under the
+ * config's `keyTemplate`, or, for a template without `{shard}` (which only
+ * allows single-rung tiers), the only rung of the key's tier. `null` when the
+ * key doesn't match the template. Twin of Python `shard_rung`. */
+export function shardRung(cfg: Pick<PyramidConfig, 'keyTemplate' | 'tiers'>, key: string): string | null {
+  const values = parseKey(cfg.keyTemplate, key)
+  if (values === null) return null
+  if (values.shard !== undefined) return values.shard
+  const tiers = values.tier !== undefined ? cfg.tiers.filter(t => t.name === values.tier) : cfg.tiers
+  const rungs = new Set(tiers.flatMap(t => t.shards))
+  return rungs.size === 1 ? [...rungs][0]! : null
+}
+
+/** Whether `rowGroupIndex.alwaysIndexShards` covers `key`: its rung
+ * (`shardRung`) is a Duration at least that wide (by nominal width: `mo` =
+ * 30d, `y` = 365d). Writers index such shards at any footer size, so a
+ * reader can count on finding them in the index. Twin of Python
+ * `always_indexed`. */
+export function alwaysIndexed(cfg: PyramidConfig, key: string): boolean {
+  const always = cfg.rowGroupIndex?.alwaysIndexShards
+  if (always === undefined) return false
+  const rung = shardRung(cfg, key)
+  return rung !== null && isDuration(rung) && nominalMs(rung) >= nominalMs(always)
 }

@@ -8,7 +8,16 @@ from textwrap import dedent
 
 import pytest
 
-from pyrmts import IdentityRollup, Tier, merge_lambda_shards, parse_pyramid_yaml
+from pyrmts import (
+    IdentityRollup,
+    MemRowGroupIndexSink,
+    Tier,
+    always_indexed,
+    merge_lambda_shards,
+    parse_pyramid_yaml,
+    row_group_indexer,
+    shard_rung,
+)
 
 
 def test_parses_shards_ladder():
@@ -545,3 +554,38 @@ def test_row_group_index_block(case):
 
 def test_row_group_index_block_is_optional():
     assert parse_pyramid_yaml(_rgi_yaml(None)).row_group_index is None
+
+
+ALWAYS_INDEXED = json.loads((Path(__file__).parents[3] / 'fixtures' / 'row-group-index' / 'always-indexed-cases.json').read_text())['configs']
+
+
+@pytest.mark.parametrize('config', ALWAYS_INDEXED, ids=[c['name'] for c in ALWAYS_INDEXED])
+def test_always_indexed(config):
+    """Shared with `yaml.test.ts`: each key's rung, and whether
+    `alwaysIndexShards` covers it."""
+    cfg = parse_pyramid_yaml(config['yaml'])
+    assert [[k, shard_rung(cfg, k), always_indexed(cfg, k)] for k, _, _ in config['keys']] == config['keys']
+
+
+def test_row_group_indexer_from_config():
+    """The indexer a config describes: the footer threshold, plus
+    `alwaysIndexShards`, plus any `should_index`."""
+    cfg = parse_pyramid_yaml(ALWAYS_INDEXED[0]['yaml'])
+    sink = MemRowGroupIndexSink()
+    indexer = row_group_indexer(cfg, sink, should_index=lambda key, n: key.endswith('T12.parquet'))
+    assert (indexer.sink, indexer.index_min_footer_bytes, indexer.stats_cols) == (sink, 262144, None)
+    small, large = 1000, 262144
+    assert [
+        [key, indexer.wants(key, small), indexer.wants(key, large)]
+        for key in ['a/1m/5min/2026-01-01T00:05.parquet', 'a/1m/12h/2026-01-01T12.parquet', 'a/1m/1d/2026-01-01.parquet', 'b/x.parquet']
+    ] == [
+        ['a/1m/5min/2026-01-01T00:05.parquet', False, True],
+        ['a/1m/12h/2026-01-01T12.parquet', True, True],
+        ['a/1m/1d/2026-01-01.parquet', True, True],
+        ['b/x.parquet', False, True],
+    ]
+    no_always = parse_pyramid_yaml(ALWAYS_INDEXED[3]['yaml'])
+    assert row_group_indexer(no_always, sink).wants('a/1h/32d/2026-01-01.parquet', small) is False
+    with pytest.raises(ValueError) as exc:
+        row_group_indexer(parse_pyramid_yaml(ALWAYS_INDEXED[4]['yaml']), sink)
+    assert str(exc.value) == 'row_group_indexer: the config has no `rowGroupIndex` block'

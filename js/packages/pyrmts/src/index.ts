@@ -42,6 +42,7 @@ export {
   ceilToSpan,
   floorToSpan,
   formatPeriod,
+  isDuration,
   maxShardSpanMs,
   nominalMs,
   parseDuration,
@@ -169,7 +170,7 @@ export type { ManifestShardIndexOptions } from './manifest-shard-index.js'
 export { httpStorage, memStorage } from './storage.js'
 export type { HttpStorageOptions } from './storage.js'
 
-export { parsePyramidYaml, pyramidFromConfig } from './yaml.js'
+export { alwaysIndexed, parsePyramidYaml, pyramidFromConfig, shardRung } from './yaml.js'
 export type { PyramidConfig, RowGroupIndexConfig } from './yaml.js'
 
 export {

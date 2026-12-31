@@ -50,3 +50,13 @@ Writing commands build their indexer with `row_group_indexer(cfg, sink)`, so `al
 2. `avail-v6.yaml`: `alwaysIndexShards: 1d`.
 3. Writers: build the indexer with `row_group_indexer(cfg, sink)`; delete `should_index` / `AVAIL_DAY_RUNG` and `rgi-policy-cases.json`. The api's `minIndexRgs(key)` uses `alwaysIndexed(cfg, key)`.
 4. Backfill the day-or-longer shards that aren't indexed yet (`index_keys`), then drop the api's read-side exemption.
+
+## Implementation (final state)
+
+As designed, plus:
+
+- `is_duration` (Python `pyrmts.axis`) / `isDuration` (TS `axis.ts`): the Duration check `alwaysIndexShards` parsing and the rung comparison use (`1run` isn't one).
+- `shard_rung` / `shardRung` resolve keys under the config's current `keyTemplate` only. A legacy hashless key of a now-hashed template (`slot_of_any`'s migration shape) has no rung, so it goes by footer size; the fixture's "hashed keys" case records this.
+- TS configs carry no `lambda_shards`; `shardRung` doesn't need them, since a template without `{shard}` only allows single-rung tiers (`validate_shard_placeholder` counts `lambda_shards` too), and with `{shard}` the rung is read from the key.
+- `row_group_indexer` raises without a `rowGroupIndex` block (`row_group_indexer: the config has no \`rowGroupIndex\` block`).
+- Tests: `fixtures/row-group-index/config-cases.json` gained five `alwaysIndexShards` cases (and "all keys" sets it); `always-indexed-cases.json` holds 5 configs / 20 keys, checked by `test_yaml.py::test_always_indexed` and `yaml.test.ts`'s `alwaysIndexed` suite; `test_row_group_indexer_from_config` covers the composed policy; `test_cli.py::test_build_indexes_always_indexed_rungs_at_any_footer_size` builds with `alwaysIndexShards: 2d` and a 1 MiB threshold, and exactly the `4d` shards are indexed. Mutations caught: `>=` → `>` in either language's width comparison, and the indexer dropping `alwaysIndexShards`.

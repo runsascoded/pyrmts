@@ -32,6 +32,12 @@ def parse_duration(s: str) -> ParsedTimeSpan:
     return ParsedTimeSpan(count=int(m.group(1)), unit=m.group(2))  # type: ignore[arg-type]
 
 
+def is_duration(s: str) -> bool:
+    """Whether `s` parses as a Duration (`5min`, `1d`, `1mo`, …); shard
+    strings that aren't time spans (`1run`) don't."""
+    return _SPAN_RE.match(s) is not None
+
+
 def nominal_delta_ms(dur: str) -> int:
     """Nominal width in ms — for ordering/eligibility comparisons only.
     Calendar entries use nominal 30d/365d (a month has no fixed ms

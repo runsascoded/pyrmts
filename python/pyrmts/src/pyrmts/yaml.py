@@ -6,13 +6,18 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, Callable
 
 import yaml as _yaml
 
-from .axis import nominal_delta_ms, parse_duration
-from .keys import validate_key_template
-from .row_group_index import DEFAULT_INDEX_MIN_FOOTER_BYTES, check_footer_thresholds
+from .axis import is_duration, nominal_delta_ms, parse_duration
+from .keys import parse_key, validate_key_template
+from .row_group_index import (
+    DEFAULT_INDEX_MIN_FOOTER_BYTES,
+    RowGroupIndexer,
+    RowGroupIndexSink,
+    check_footer_thresholds,
+)
 from .types import (
     Axis,
     Dim,
@@ -38,11 +43,14 @@ _VALID_MONOIDS: set[str] = {
 class RowGroupIndexConfig:
     """The optional `rowGroupIndex` block: write- and serve-time thresholds
     for the D1 row-group index, kept in one place so their invariant
-    (`indexMinFooterBytes ≤ maxFooterBytes`) is checked when parsed."""
+    (`indexMinFooterBytes ≤ maxFooterBytes`) is checked when parsed.
+    `alwaysIndexShards` (a Duration): shards in rungs at least that wide
+    are indexed at any footer size (`always_indexed`)."""
     indexMinFooterBytes: int = DEFAULT_INDEX_MIN_FOOTER_BYTES
     maxFooterBytes: int | None = None
     statsCols: tuple[str, ...] | None = None
     fillChunkBytes: int | None = None
+    alwaysIndexShards: str | None = None
 
 
 @dataclass
@@ -441,7 +449,7 @@ def _parse_row_group_index(raw: Any) -> RowGroupIndexConfig:
     (`fixtures/row-group-index/config-cases.json` holds both to them)."""
     if not isinstance(raw, dict):
         raise ValueError("parsePyramidYaml: `rowGroupIndex` must be a mapping")
-    unknown = sorted(set(raw) - {'indexMinFooterBytes', 'maxFooterBytes', 'statsCols', 'fillChunkBytes'})
+    unknown = sorted(set(raw) - {'indexMinFooterBytes', 'maxFooterBytes', 'statsCols', 'fillChunkBytes', 'alwaysIndexShards'})
     if unknown:
         raise ValueError(f"parsePyramidYaml: rowGroupIndex: unknown keys {_json(unknown)}")
 
@@ -457,14 +465,73 @@ def _parse_row_group_index(raw: Any) -> RowGroupIndexConfig:
     stats_cols = raw.get('statsCols')
     if stats_cols is not None and (not isinstance(stats_cols, list) or not all(isinstance(c, str) for c in stats_cols)):
         raise ValueError("parsePyramidYaml: rowGroupIndex.statsCols must be a list of column names")
+    always = raw.get('alwaysIndexShards')
+    if always is not None and (not isinstance(always, str) or not is_duration(always)):
+        raise ValueError(f'parsePyramidYaml: rowGroupIndex.alwaysIndexShards must be a Duration, e.g. "1d" (got {_json(always)})')
     cfg = RowGroupIndexConfig(
         indexMinFooterBytes=DEFAULT_INDEX_MIN_FOOTER_BYTES if index_min is None else index_min,
         maxFooterBytes=max_footer,
         statsCols=None if stats_cols is None else tuple(stats_cols),
         fillChunkBytes=fill_chunk,
+        alwaysIndexShards=always,
     )
     try:
         check_footer_thresholds(cfg.indexMinFooterBytes, cfg.maxFooterBytes)
     except ValueError as e:
         raise ValueError(f"parsePyramidYaml: rowGroupIndex: {e}") from None
     return cfg
+
+
+def shard_rung(cfg: PyramidConfig | Pyramid, key: str) -> str | None:
+    """The shard rung `key` was written at: its `{shard}` value under the
+    config's `keyTemplate`, or, for a template without `{shard}` (which only
+    allows single-rung tiers), the only rung of the key's tier. None when the
+    key doesn't match the template. Twin of TS `shardRung`."""
+    values = parse_key(cfg.keyTemplate, key)
+    if values is None:
+        return None
+    if 'shard' in values:
+        return values['shard']
+    tiers = [t for t in cfg.tiers if t.name == values['tier']] if 'tier' in values else cfg.tiers
+    rungs = {r for t in tiers for r in (*t.shards, *t.lambda_shards)}
+    return rungs.pop() if len(rungs) == 1 else None
+
+
+def always_indexed(cfg: PyramidConfig, key: str) -> bool:
+    """Whether `rowGroupIndex.alwaysIndexShards` covers `key`: its rung
+    (`shard_rung`) is a Duration at least that wide (by nominal width:
+    `mo` = 30d, `y` = 365d). Such shards are indexed at any footer size.
+    Twin of TS `alwaysIndexed`."""
+    rgi = cfg.row_group_index
+    if rgi is None or rgi.alwaysIndexShards is None:
+        return False
+    rung = shard_rung(cfg, key)
+    return rung is not None and is_duration(rung) and nominal_delta_ms(rung) >= nominal_delta_ms(rgi.alwaysIndexShards)
+
+
+def row_group_indexer(
+    cfg: PyramidConfig,
+    sink: RowGroupIndexSink,
+    *,
+    should_index: Callable[[str, int], bool] | None = None,
+    now: Callable[[], int] | None = None,
+) -> RowGroupIndexer:
+    """The `RowGroupIndexer` the config's `rowGroupIndex` block describes:
+    its footer threshold, `statsCols` and `fillChunkBytes`, plus
+    `alwaysIndexShards` (and `should_index`, if given) for smaller footers.
+    Wrap a pyramid's storage in `IndexingStorage(storage, indexer)` to index
+    its writes."""
+    rgi = cfg.row_group_index
+    if rgi is None:
+        raise ValueError('row_group_indexer: the config has no `rowGroupIndex` block')
+    if rgi.alwaysIndexShards is not None:
+        extra = should_index
+        should_index = lambda key, n: always_indexed(cfg, key) or (extra is not None and extra(key, n))
+    return RowGroupIndexer(
+        sink,
+        stats_cols=rgi.statsCols,
+        index_min_footer_bytes=rgi.indexMinFooterBytes,
+        should_index=should_index,
+        **({} if rgi.fillChunkBytes is None else {'fill_chunk_bytes': rgi.fillChunkBytes}),
+        **({} if now is None else {'now': now}),
+    )

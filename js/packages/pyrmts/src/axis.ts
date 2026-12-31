@@ -22,6 +22,12 @@ export function parseDuration(s: Duration | string): ParsedTimeSpan {
   return { count: parseInt(m[1]!, 10), unit: m[2] as TimeUnit }
 }
 
+// Whether `s` parses as a Duration (`5min`, `1d`, `1mo`, …); shard strings
+// that aren't time spans (`1run`) don't. Twin of Python `is_duration`.
+export function isDuration(s: string): boolean {
+  return SPAN_RE.test(s)
+}
+
 // Fixed-width Duration in ms. Throws for mo/y (calendar-variable).
 // Use for arithmetic where calendar drift doesn't matter — e.g. snapping
 // a smoothing window against an output bin's stride.

@@ -16,7 +16,8 @@
           "dt",
           "s2_cell"
         ],
-        "fillChunkBytes": 524288
+        "fillChunkBytes": 524288,
+        "alwaysIndexShards": "1d"
       },
       "parsed": {
         "indexMinFooterBytes": 1048576,
@@ -25,7 +26,8 @@
           "dt",
           "s2_cell"
         ],
-        "fillChunkBytes": 524288
+        "fillChunkBytes": 524288,
+        "alwaysIndexShards": "1d"
       }
     },
     {
@@ -101,6 +103,50 @@
         "statsCols": "dt"
       },
       "error": "parsePyramidYaml: rowGroupIndex.statsCols must be a list of column names"
+    },
+    {
+      "name": "always index day-or-longer rungs",
+      "block": {
+        "indexMinFooterBytes": 262144,
+        "maxFooterBytes": 1048576,
+        "alwaysIndexShards": "1d"
+      },
+      "parsed": {
+        "indexMinFooterBytes": 262144,
+        "maxFooterBytes": 1048576,
+        "alwaysIndexShards": "1d"
+      }
+    },
+    {
+      "name": "always index calendar rungs",
+      "block": {
+        "alwaysIndexShards": "1mo"
+      },
+      "parsed": {
+        "indexMinFooterBytes": 1048576,
+        "alwaysIndexShards": "1mo"
+      }
+    },
+    {
+      "name": "alwaysIndexShards not a Duration",
+      "block": {
+        "alwaysIndexShards": "1 day"
+      },
+      "error": "parsePyramidYaml: rowGroupIndex.alwaysIndexShards must be a Duration, e.g. \"1d\" (got \"1 day\")"
+    },
+    {
+      "name": "alwaysIndexShards a number",
+      "block": {
+        "alwaysIndexShards": 86400
+      },
+      "error": "parsePyramidYaml: rowGroupIndex.alwaysIndexShards must be a Duration, e.g. \"1d\" (got 86400)"
+    },
+    {
+      "name": "alwaysIndexShards a run boundary",
+      "block": {
+        "alwaysIndexShards": "1run"
+      },
+      "error": "parsePyramidYaml: rowGroupIndex.alwaysIndexShards must be a Duration, e.g. \"1d\" (got \"1run\")"
     },
     {
       "name": "not a mapping",

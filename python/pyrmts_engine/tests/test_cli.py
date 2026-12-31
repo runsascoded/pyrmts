@@ -174,6 +174,26 @@ def test_build_with_a_row_group_index_block_needs_a_sink(tmp_path: Path):
     assert RGI_FILLS == {}
 
 
+def test_build_indexes_always_indexed_rungs_at_any_footer_size(tmp_path: Path):
+    """`alwaysIndexShards: 2d` with a footer threshold no test shard reaches:
+    exactly the shards in rungs ≥ 2d are indexed."""
+    config, data = _setup(tmp_path)
+    config.write_text(CONFIG_YAML + RGI_BLOCK.replace('indexMinFooterBytes: 0', 'indexMinFooterBytes: 1048576') + '  alwaysIndexShards: 2d\n')
+    RGI_FILLS.clear()
+    result = CliRunner().invoke(cli, ['--rgi-sink', 'test_cli:rgi_sink_factory', 'build', '-n', 'rgi', '-r', RANGE, '-R', str(data), '-d', '6h', str(config)])
+    assert result.exit_code == 0, result.output
+    written = sorted(p.relative_to(data).as_posix() for p in data.rglob('pyr/*/*/*.parquet') if p.parent.name != '6h' or p.parent.parent.name != 'q')
+    assert written == [
+        'pyr/d/4d/2025-12-30.parquet',
+        'pyr/d/4d/2026-01-03.parquet',
+        'pyr/h/1d/2026-01-07.parquet',
+        'pyr/h/4d/2025-12-30.parquet',
+        'pyr/h/4d/2026-01-03.parquet',
+        *(f'pyr/q/1d/2026-01-0{d}.parquet' for d in range(2, 8)),
+    ]
+    assert sorted(RGI_FILLS) == [k for k in written if '/4d/' in k]
+
+
 def test_build_fill(tmp_path: Path):
     """-f/--fill: delete one shard from a fully-built pyramid; fill
     rebuilds exactly it, walking only its window."""

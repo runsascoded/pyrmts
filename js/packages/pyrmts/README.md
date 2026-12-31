@@ -221,6 +221,7 @@ one that isn't:
 | setting | side | meaning |
 |---|---|---|
 | `indexMinFooterBytes` | write (Python) | a shard whose footer is at least this long is indexed before it is registered (default 1 MiB) |
+| `alwaysIndexShards` | write (Python) | a Duration: shards in rungs at least this wide (nominal width) are indexed at any footer size (default: none) |
 | `maxFooterBytes` | serve (TS) | an unindexed footer longer than this throws `FooterTooLarge` instead of being parsed (default: no cap) |
 | `statsCols` | both | columns whose min/max the index stores |
 | `fillChunkBytes` | both | max length of each bound JSON value in a fill (D1 caps values at 2 MB) |
@@ -234,8 +235,16 @@ the invariant:
 rowGroupIndex:
   indexMinFooterBytes: 1048576
   maxFooterBytes: 2097152
+  alwaysIndexShards: 1d
   statsCols: [dt, s2_cell]
 ```
+
+`alwaysIndexShards` is for small shards worth indexing anyway: stable, hot
+tiles a reader would otherwise parse on every cold request. A key's rung is
+its `{shard}` under the config's `keyTemplate` (or its tier's only rung, for a
+template without `{shard}`); `alwaysIndexed(cfg, key)` (TS) and
+`always_indexed(cfg, key)` (Python) answer for a key, e.g. for a reader's
+lazy-fill policy. To index every shard, set `indexMinFooterBytes: 0`.
 
 If write and serve config live apart (e.g. a Python writer and a TS Worker
 with separate settings), check them with `checkFooterThresholds` (TS) or
@@ -250,20 +259,23 @@ default 60), and reports it to the index's `onError` as phase
 concurrently.
 
 Write: wrap the writer's storage in Python's `IndexingStorage`. Every put of
-a parquet object whose footer is over the threshold (or that `should_index`
-picks) builds the same fill `D1RowGroupIndex` would, and sends it to a sink:
+a parquet object whose footer is over the threshold (or whose rung
+`alwaysIndexShards` covers, or that `should_index` picks) builds the same fill
+`D1RowGroupIndex` would, and sends it to a sink:
 
 ```python
-from pyrmts import IndexingStorage, PostRowGroupIndexSink, RowGroupIndexer
+from pyrmts import IndexingStorage, PostRowGroupIndexSink, row_group_indexer
 
-indexer = RowGroupIndexer(
+indexer = row_group_indexer(
+    cfg,  # its `rowGroupIndex` block: thresholds, `alwaysIndexShards`, `statsCols`, `fillChunkBytes`
     PostRowGroupIndexSink(post),  # or D1RowGroupIndexSink(database_id), MemRowGroupIndexSink()
-    stats_cols=['dt', 's2_cell'],
-    index_min_footer_bytes=1 << 20,
-    should_index=lambda key, footer_bytes: '/1d/' in key,  # optional: smaller, hot, stable tiles
+    should_index=lambda key, footer_bytes: ...,  # optional: more small shards
 )
 pyramid = pyramid_from_config(cfg, IndexingStorage(storage, indexer))
 ```
+
+(`RowGroupIndexer(sink, stats_cols=…, index_min_footer_bytes=…,
+should_index=…)` builds one without a config.)
 
 The fill is structured data (`RowGroupFill`); a proxy that receives one
 writes it with `D1RowGroupIndex.put(fill)`. The `put_shard` protocol, gc's

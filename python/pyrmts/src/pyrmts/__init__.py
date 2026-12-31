@@ -9,6 +9,7 @@ from .axis import (
     ceil_to_span,
     floor_to_span,
     format_period,
+    is_duration,
     nominal_delta_ms,
     parse_duration,
     parse_period,
@@ -65,9 +66,13 @@ from .types import (
 from .writer import ShardLayout, read_layout, write_tier_parquet
 from .yaml import (
     PyramidConfig,
+    RowGroupIndexConfig,
+    always_indexed,
     merge_lambda_shards,
     parse_pyramid_yaml,
     pyramid_from_config,
+    row_group_indexer,
+    shard_rung,
 )
 
 __version__ = "0.0.0"
@@ -77,7 +82,7 @@ __all__ = [
     'Pyramid', 'Storage', 'Tier',
     'ParsedTimeSpan', 'ShardPeriod',
     'add_span', 'bins_in_range', 'ceil_to_span', 'floor_to_span', 'format_period', 'parse_period',
-    'nominal_delta_ms', 'parse_duration', 'shard_periods_covering',
+    'is_duration', 'nominal_delta_ms', 'parse_duration', 'shard_periods_covering',
     'CanonicalizeResult', 'canonicalize_shards', 'recanonicalize_table',
     'CascadeResult', 'cascade_tiers',
     'ExpectedShard', 'list_expected_shards',
@@ -90,4 +95,5 @@ __all__ = [
     'write_tier_parquet', 'read_layout', 'ShardLayout',
     'PyramidConfig', 'merge_lambda_shards', 'parse_pyramid_yaml',
     'pyramid_from_config',
+    'RowGroupIndexConfig', 'always_indexed', 'row_group_indexer', 'shard_rung',
 ]

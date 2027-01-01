@@ -796,6 +796,44 @@ describe('D1RowGroupIndex diff fills', () => {
     expect(filledAt()).toEqual({ filled_at: 4 })
   })
 
+  // JSON prints an integral double past 2^53 as digits SQLite reads as an
+  // INTEGER, not always the double's value (-7.682546613236669e16 prints as
+  // -76825466132366690; the double is …688). Stats, fences and the lookups'
+  // literals all go through that printing, so they agree: a refill rewrites
+  // nothing, and a seek for a row group's exact min or max finds it.
+  test('integral doubles past 2^53: a refill writes nothing; a seek for a min or max finds its row group', async () => {
+    let seed = 5
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
+    const xs = [-7.682546613236669e16, ...Array.from({ length: 59 }, () => (rand() < 0.5 ? -1 : 1) * 2 ** (53 + rand() * 13))]
+      .sort((a, b) => a - b)
+    expect(BigInt(JSON.stringify(xs[0]))).not.toBe(BigInt(xs[0]!))
+    expect(xs.filter(x => BigInt(JSON.stringify(x)) !== BigInt(x)).length).toBeGreaterThan(30)
+    const schema: IndexSchema = {
+      schema: [{ name: 'schema', num_children: 1 }, { name: 'x', type: 'DOUBLE' }] as IndexSchema['schema'],
+      codecs: ['UNCOMPRESSED'],
+    }
+    const groups: IndexedRowGroup[] = Array.from({ length: 20 }, (_, rg) => ({
+      rg, rowStart: 3 * rg, numRows: 3, chunks: [0, 1], stats: { x: [xs[3 * rg]!, xs[3 * rg + 2]!] },
+    }))
+    const fill = (await rowGroupFill(KEY, { etag: 'e', size: 1, metadata: syntheticMetadata(schema, groups) }))!
+    const { d1 } = await setup()
+    const seek = new D1RowGroupIndex(d1, { fences: true })
+    const scan = new D1RowGroupIndex(d1)
+    expect(await seek.put(fill)).toEqual({ files: 1, schemas: 1, rowGroups: 20, fences: 20 })
+    expect(await seek.put({ ...fill, filledAt: fill.filledAt + 1 })).toEqual(ZERO)
+    const found: number[][] = []
+    for (const [rg, { stats }] of groups.entries()) {
+      for (const v of stats.x as number[]) {
+        const query = { filters: [{ col: 'x', values: [v] }] }
+        expect(seek.lookupStatement([KEY], query).sql.startsWith('WITH')).toBe(true)
+        const [a, b] = await Promise.all([seek.lookup([KEY], query), scan.lookup([KEY], query)])
+        expect(a).toEqual(b)
+        found.push([rg, ...a.get(KEY)!.metadata.row_groups.map(g => xs.indexOf(Number(g.columns[0]!.meta_data!.statistics!.min_value)) / 3)])
+      }
+    }
+    expect(found).toEqual(groups.flatMap(({ rg }) => [[rg, rg], [rg, rg]]))
+  })
+
   test('random refills: diffCounts predicts put, which leaves the index as a fresh fill would', async () => {
     let seed = 11
     const rand = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31

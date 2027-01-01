@@ -102,7 +102,10 @@ function quoteIdent(name: string): string {
 // memo serves every index (and every scope) in the isolate.
 const SCHEMAS = new Map<string, IndexSchema>()
 
-/** Rows a fill wrote (`put`) or would write (`diffCounts`), per table. */
+/** Rows a fill wrote (`put`) or would write (`diffCounts`), per table. Only
+ * that fill's own writes: of concurrent fills sharing a new schema, the one
+ * that lands first writes (and counts) its row. A `diffCounts` is as of when
+ * it ran; a fill landing before the `put` changes what the `put` writes. */
 export interface FillWrites {
   files: number
   schemas: number

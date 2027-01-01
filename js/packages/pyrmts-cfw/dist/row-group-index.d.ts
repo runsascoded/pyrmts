@@ -37,6 +37,13 @@ export declare const MAX_SEEK_RANGES = 16;
  * groups between them, so spread-out values would cost more seeked than
  * scanned (`specs/done/row-group-fences.md`). */
 export declare const SEEK_ROWS_PER_RANGE = 6;
+/** Rows a fill wrote (`put`) or would write (`diffCounts`), per table. */
+export interface FillWrites {
+    files: number;
+    schemas: number;
+    rowGroups: number;
+    fences: number;
+}
 export declare class D1RowGroupIndex implements RowGroupIndex {
     private readonly db;
     private readonly opts;
@@ -60,19 +67,34 @@ export declare class D1RowGroupIndex implements RowGroupIndex {
     fill(key: string, file: IndexedFile): Promise<void>;
     /** Write a fill built elsewhere (`rowGroupFill`, or pyrmts' Python writer),
      * e.g. one a writer sent through a proxy. `shouldFill` doesn't apply; the
-     * writer decided. Throws when `fill.fp` isn't the schema's fingerprint. */
-    put(fill: RowGroupFill): Promise<void>;
-    /** A fill's statements, in order: the files row and row groups (and, with
-     * `fences`, the key's fences) deleted, the schema inserted if new, the row
-     * groups inserted (one statement per `fill.rowGroups` element), the fences
-     * inserted (one per `fill.fences` element), the files row inserted. Run as
-     * one batch (D1 runs a binding's batch as a transaction). Were they run one
-     * at a time, a reader would still never see a files row without all its
-     * row groups and fences: the files row goes first and comes back last. */
+     * writer decided. Throws when `fill.fp` isn't the schema's fingerprint.
+     * Writes only the rows that differ from what's indexed (`fillStatements`),
+     * and returns how many it wrote, per table: each result's
+     * `meta.rows_written` (what D1 bills), else `meta.changes` (0 from a
+     * `D1Like` whose results carry neither). */
+    put(fill: RowGroupFill): Promise<FillWrites>;
+    /** The rows `put(fill)` would write now, per table, without writing: each
+     * statement's predicates as a `SELECT count(*)`, e.g. to price a backfill
+     * before running it. Equals `put`'s counts where D1's `rows_written` is
+     * its `changes` (so for these tables, which have no secondary indexes). */
+    diffCounts(fill: RowGroupFill): Promise<FillWrites>;
+    /** A fill's statements, to run as one batch (a transaction; `put` needs
+     * `db.batch`): the schema inserted if new; the row groups upserted (one
+     * statement per `fill.rowGroups` element), updating only those that
+     * differ, and any past `fill.nRgs` deleted; with `fences`, the key's
+     * fences of other etags, row groups past `nRgs` and columns `fill` doesn't
+     * fence deleted, then, per `fill.fences` element, those whose `lo`
+     * differs deleted and the missing inserted; the files row upserted when
+     * its etag, size, schema or row-group count differ (so `filled_at` is when
+     * the index first held this version of the file). Each leaves what's
+     * already as the fill has it alone: a replayed fill writes nothing. Run
+     * one at a time, a reader between them could see a files row over a
+     * partial fill. */
     fillStatements(fill: RowGroupFill): {
         sql: string;
         binds: unknown[];
     }[];
+    private fillSteps;
     drop(keys: readonly string[]): Promise<void>;
     /** Drop the entries of up to `limit` keys no `shardsTable` row references
      * (shards superseded under content-addressed keys), then schemas no files

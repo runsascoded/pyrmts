@@ -20,7 +20,9 @@
 // same payload) and written with `put`. A lookup is one
 // statement for all of a segment's keys: the files rows, LEFT JOINed to the
 // row groups the request's predicates could select (a hit with none reads
-// nothing). The predicates are evaluated in SQL over each row group's `stats`
+// nothing); `lookupMany` runs several segments' lookups as one `db.batch`,
+// one round trip (see ../../../../specs/done/worker-request-cost.md). The
+// predicates are evaluated in SQL over each row group's `stats`
 // JSON and select a superset of what `fetchShardData`'s own pruning selects,
 // which runs again on the result. They read each row group once, with no
 // subquery per row group: D1 bills rows read, counting a subquery's rows too.
@@ -101,6 +103,16 @@ function quoteIdent(name: string): string {
 // Schemas by fingerprint. A fingerprint is a hash of the schema JSON, so one
 // memo serves every index (and every scope) in the isolate.
 const SCHEMAS = new Map<string, IndexSchema>()
+// Schema loads in flight, by fingerprint: a lookup needing a schema another
+// is loading awaits that load, where a fresh isolate's concurrent lookups
+// would each query it. Settled loads leave (failed ones aren't cached).
+const LOADING = new Map<string, Promise<void>>()
+
+/** One `lookup`'s arguments, for `lookupMany`. */
+export interface RowGroupLookup {
+  keys: readonly string[]
+  query: RowGroupQuery
+}
 
 /** Rows a fill wrote (`put`) or would write (`diffCounts`), per table. Only
  * that fill's own writes: of concurrent fills sharing a new schema, the one
@@ -135,6 +147,36 @@ function rowsWritten(result: unknown): number {
   const meta = (result as { meta?: { rows_written?: unknown; changes?: unknown } } | null)?.meta
   const n = meta?.rows_written ?? meta?.changes
   return typeof n === 'number' ? n : 0
+}
+
+interface SchemaRow {
+  fp: string
+  schema: string
+}
+
+// A lookup statement's rows: each shard's files row, and its row groups by
+// index. A row carries its shard's files columns, its row group's, or both.
+function lookupRows(rows: readonly LookupRow[]): {
+  files: Map<string, LookupRow>
+  groups: Map<string, Map<number, IndexedRowGroup>>
+} {
+  const files = new Map<string, LookupRow>()
+  const groups = new Map<string, Map<number, IndexedRowGroup>>()
+  for (const row of rows) {
+    if (row.etag !== null) files.set(row.key, row)
+    if (row.rg === null) continue
+    let byRg = groups.get(row.key)
+    if (byRg === undefined) groups.set(row.key, byRg = new Map())
+    if (byRg.has(row.rg)) continue
+    byRg.set(row.rg, {
+      rg: row.rg,
+      rowStart: row.row_start!,
+      numRows: row.num_rows!,
+      stats: JSON.parse(row.stats!) as IndexedRowGroup['stats'],
+      chunks: JSON.parse(row.chunks!) as IndexedRowGroup['chunks'],
+    })
+  }
+  return { files, groups }
 }
 
 interface LookupRow {
@@ -325,50 +367,85 @@ export class D1RowGroupIndex implements RowGroupIndex {
   }
 
   async lookup(keys: readonly string[], query: RowGroupQuery): Promise<Map<string, IndexedFile>> {
-    const hits = new Map<string, IndexedFile>()
-    if (keys.length === 0) return hits
-    const { sql, binds } = this.lookupStatement(keys, query)
-    const { results } = await this.db.prepare(sql).bind(...binds).all<LookupRow>()
-    // A row carries its shard's files columns, its row group's, or both.
-    const files = new Map<string, LookupRow>()
-    const groups = new Map<string, Map<number, IndexedRowGroup>>()
-    for (const row of results) {
-      if (row.etag !== null) files.set(row.key, row)
-      if (row.rg === null) continue
-      let byRg = groups.get(row.key)
-      if (byRg === undefined) groups.set(row.key, byRg = new Map())
-      if (byRg.has(row.rg)) continue
-      byRg.set(row.rg, {
-        rg: row.rg,
-        rowStart: row.row_start!,
-        numRows: row.num_rows!,
-        stats: JSON.parse(row.stats!) as IndexedRowGroup['stats'],
-        chunks: JSON.parse(row.chunks!) as IndexedRowGroup['chunks'],
-      })
-    }
-    await this.loadSchemas([...new Set([...files.values()].map(f => f.schema_fp!))])
-    for (const [key, file] of files) {
-      // A schema row gone (pruned under a live files row) is a miss.
-      const schema = SCHEMAS.get(file.schema_fp!)
-      if (schema === undefined) continue
-      const rgs = [...(groups.get(key)?.values() ?? [])].sort((a, b) => a.rg - b.rg)
-      try {
-        hits.set(key, { etag: file.etag!, size: file.size!, metadata: syntheticMetadata(schema, rgs) })
-      } catch (e) {
-        this.onError(e, 'lookup', [key])
-      }
-    }
-    return hits
+    return (await this.lookupMany([{ keys, query }]))[0]!
   }
 
+  /** Each request's `lookup`, in one round trip: their statements run as one
+   * `db.batch` (or, without `batch`, concurrently). The hits' schemas not yet
+   * in the isolate's memo load after, once, unless the isolate has none yet:
+   * then the batch reads them too. */
+  async lookupMany(requests: readonly RowGroupLookup[]): Promise<Map<string, IndexedFile>[]> {
+    const asked = requests.flatMap((r, i) => r.keys.length === 0 ? [] : [i])
+    const statements = asked.map(i => this.lookupStatement(requests[i]!.keys, requests[i]!.query))
+    const cold = statements.length > 0 && SCHEMAS.size === 0
+    if (cold) {
+      const keys = [...new Set(asked.flatMap(i => requests[i]!.keys))]
+      statements.push({
+        sql:
+          `SELECT fp, schema FROM ${this.schemas} WHERE fp IN ` +
+          `(SELECT schema_fp FROM ${this.files} WHERE scope = ?1 AND key IN (SELECT value FROM json_each(?2)))`,
+        binds: [this.scope, JSON.stringify(keys)],
+      })
+    }
+    const results = await this.readAll(statements)
+    if (cold) for (const { fp, schema } of results.pop() as SchemaRow[]) SCHEMAS.set(fp, JSON.parse(schema) as IndexSchema)
+    const found = results.map(rows => lookupRows(rows as LookupRow[]))
+    await this.loadSchemas([...new Set(found.flatMap(({ files }) => [...files.values()].map(f => f.schema_fp!)))])
+    const out = requests.map(() => new Map<string, IndexedFile>())
+    found.forEach(({ files, groups }, j) => {
+      const hits = out[asked[j]!]!
+      for (const [key, file] of files) {
+        // A schema row gone (pruned under a live files row) is a miss.
+        const schema = SCHEMAS.get(file.schema_fp!)
+        if (schema === undefined) continue
+        const rgs = [...(groups.get(key)?.values() ?? [])].sort((a, b) => a.rg - b.rg)
+        try {
+          hits.set(key, { etag: file.etag!, size: file.size!, metadata: syntheticMetadata(schema, rgs) })
+        } catch (e) {
+          this.onError(e, 'lookup', [key])
+        }
+      }
+    })
+    return out
+  }
+
+  // Each statement's rows, in one round trip when there are several.
+  private async readAll(statements: readonly { sql: string; binds: unknown[] }[]): Promise<unknown[][]> {
+    const prepared = statements.map(({ sql, binds }) => this.db.prepare(sql).bind(...binds))
+    if (prepared.length > 1 && this.db.batch !== undefined) {
+      const results = await this.db.batch(prepared) as { results: unknown[] }[]
+      return results.map(r => r.results)
+    }
+    return Promise.all(prepared.map(async p => (await p.all()).results))
+  }
+
+  // Load `fps`' schemas into the memo: those another lookup is loading, by
+  // awaiting its load; the rest in one query. A load awaited that failed, or
+  // read another D1 without the schema, is retried here.
   private async loadSchemas(fps: string[]): Promise<void> {
     const missing = fps.filter(fp => !SCHEMAS.has(fp))
-    if (missing.length === 0) return
-    const { results } = await this.db
-      .prepare(`SELECT fp, schema FROM ${this.schemas} WHERE fp IN (SELECT value FROM json_each(?1))`)
-      .bind(JSON.stringify(missing))
-      .all<{ fp: string; schema: string }>()
-    for (const { fp, schema } of results) SCHEMAS.set(fp, JSON.parse(schema) as IndexSchema)
+    const mine = missing.filter(fp => !LOADING.has(fp))
+    const theirs = new Set(missing.flatMap(fp => mine.includes(fp) ? [] : [LOADING.get(fp)!]))
+    await Promise.all([
+      this.querySchemas(mine),
+      ...[...theirs].map(load => load.catch(() => {})),
+    ])
+    await this.querySchemas(missing.filter(fp => !mine.includes(fp) && !SCHEMAS.has(fp)))
+  }
+
+  private async querySchemas(fps: string[]): Promise<void> {
+    if (fps.length === 0) return
+    const load = (async () => {
+      const { results } = await this.db
+        .prepare(`SELECT fp, schema FROM ${this.schemas} WHERE fp IN (SELECT value FROM json_each(?1))`)
+        .bind(JSON.stringify(fps))
+        .all<SchemaRow>()
+      for (const { fp, schema } of results) SCHEMAS.set(fp, JSON.parse(schema) as IndexSchema)
+    })()
+    for (const fp of fps) LOADING.set(fp, load)
+    const done = () => { for (const fp of fps) if (LOADING.get(fp) === load) LOADING.delete(fp) }
+    load.then(done, done)
+    await load
   }
 
   async fill(key: string, file: IndexedFile): Promise<void> {

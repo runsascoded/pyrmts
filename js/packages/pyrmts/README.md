@@ -296,6 +296,15 @@ D1's REST API, whose batches aren't documented as transactions, so it also
 deletes the files row first and writes it back last (2 rows per fill). See
 [`specs/done/d1-rg-index-diff-put.md`](../../../specs/done/d1-rg-index-diff-put.md).
 
+A request reading several segments can look them all up in one round trip:
+`lookupMany([{ keys, query }, …])` returns each one's `lookup` hits, running
+their statements as one `db.batch`. (A Worker request gets six connections,
+shared by D1 and R2; a seventh call waits for one of them to answer.) Hits'
+schemas are memoized per isolate and each is loaded once, however many
+lookups need it at once; on an isolate that has loaded none yet, the batch
+reads them too. See
+[`specs/done/worker-request-cost.md`](../../../specs/done/worker-request-cost.md).
+
 #### Sorted shards: seek row groups instead of scanning them
 
 A lookup reads every row group row of the shards it covers, and D1 bills

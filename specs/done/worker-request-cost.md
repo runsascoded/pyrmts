@@ -53,8 +53,32 @@ On a hit, `selectRowGroupRuns` coalesces adjacent candidate row groups into runs
 - 3 and 4: API + tests; ctbk adopts them (its `gbfs/api/src/rg_index.ts` `fetchSegmentIndexed`) and re-measures with `ctbk gbfs perf` / `Server-Timing` (D1 and R2 call counts and waits) and Cloudflare tail CPU.
 - Tell the ctbk session the dist sha when each part lands.
 
-## Status
+## Implementation (final state)
 
-- **1** (`binsInRange` / `bins_in_range` closed form): done. Both languages keep the stepping loop as a test oracle: JS checks 20,000 seeded cases, Python 4,000, plus explicit boundary cases. Catches mutations of the month-start and ceil/floor boundaries. The tier walk for 1h/1d/1mo over 2013-06 → 2027-02 (124,989 bins) went from 11 ms to 0.35 µs in Node. The planner's other `addSpan` loops (`binIntervals`, the per-bin planners) emit one entry per output bin, bounded by `checkBins`, which is now O(1) too.
-- **2**, **3**: in progress.
-- **4**: dropped. With the pinned hyparquet (runsascoded#0fc2270), one `parquetReadObjects` call plans its row groups together and merges their ranges (up to 2 MB per fetch), and a D1 hit's synthetic footer holds only the candidate row groups, so a hit is one read per key. ctbk's trace confirmed it: 14 hits, one ranged `get` each; the "28–30" was its timing wrapper counting each body read as a second call.
+- **1. O(1) `binsInRange` / `bins_in_range`** (`ea780db`, dist `b65214c`).
+  - The count is the last overlapping bin's index minus the first's, plus one. Fixed bins are indexed from the epoch (`ceil(to / w) - floor(from / w)`, exact integer ms in JS, `timedelta` floor division in Python). Calendar bins use year-0 month indices, with `to` on a month start counting the month before it. So it allocates no `Date`s.
+  - Both suites keep the stepping loop as a test oracle. JS checks 20,000 seeded cases and Python 4,000 (raw, day-, month- and bin-aligned bounds, from a minute to ~13 years, the spec's 18 bins), plus explicit boundary cases (`5mo`, `to` on a bin or month start and 1 ms or 1 µs past it).
+  - The tests catch mutations of the month-start adjustment, the month-start test and the ceil/floor.
+  - Python now treats naive datetimes as UTC here, as the rest of `axis` does (the loop raised comparing them).
+  - One walk of 1h/1d/1mo over 2013-06 → 2027-02 (124,989 bins) went from 11 ms to 0.35 µs in Node.
+  - The planner's other `addSpan` loops (`binIntervals`, the per-bin planners) emit one entry per output bin, bounded by `checkBins`, which now counts in O(1). Left as they are.
+- **2. Single-flight schema loads.**
+  - `LOADING` maps a fingerprint to its in-flight load. A lookup needing a schema another is loading awaits that load; settled loads leave the map, so failures aren't cached.
+  - A load it awaited that failed, or that read another D1 without the row, is retried by the lookup itself, so one lookup's failure doesn't fail the others. After a failed load, the next concurrent lookups share one load again.
+- **3. `lookupMany(requests: RowGroupLookup[])`.**
+  - It runs every non-empty request's lookup statement in one `db.batch`: one statement runs alone, and without `batch` they run concurrently. It returns each request's hits, as `lookup` would; `lookup` is now `lookupMany([{ keys, query }])[0]`.
+  - On an isolate that has memoized no schema yet (a fresh one), the batch also reads the schemas of the keys' files rows, so a cold request costs one round trip instead of two. Schemas still missing after that (a new one on a warm isolate) load once after the batch.
+  - Miniflare D1, 14 single-key lookups:
+
+    | | round trips | rows read |
+    |---|---|---:|
+    | cold `lookupMany` | 1 batch of 15 | 381 |
+    | warm `lookupMany` | 1 batch of 14 | 335 |
+    | warm, 14 `lookup`s | 14 | 335 |
+
+    Hits are equal in all three. The cold batch's schema statement reads the keys' files rows again (46 rows).
+  - The tests use a fresh module per case (`vi.resetModules`) for a cold isolate. They cover: one batch, cold and warm, equal to per-request `lookup`s; no `batch`; empty requests; five concurrent lookups loading a schema once; lookups awaiting a failed load; and a failed load not kept. Each of these mutations fails a test: no single-flight, no retry, no catch of others' loads, no cold fold, never batching, results mapped to the wrong request, failed loads kept in flight.
+  - The tests that count a fill's batch statements now call `fill` directly instead of going through `fetchShardData`, whose lookup before the fill is now a batch on a cold isolate. That made their counts depend on test order.
+- **4. Dropped.**
+  - With the pinned hyparquet (runsascoded#0fc2270), one `parquetReadObjects` call plans its row groups together and merges their ranges, up to 2 MB per fetch. A D1 hit's synthetic footer holds only the candidate row groups, so candidates form one run and one read per key.
+  - ctbk traced a request: 14 hits, one ranged `get` each. Its "28–30" had counted each body read as a second call.

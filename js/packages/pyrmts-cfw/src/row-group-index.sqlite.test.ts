@@ -6,7 +6,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { parquetWriteBuffer } from 'hyparquet-writer'
 import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, rowGroupFill, syntheticMetadata, type FetchOptions, type FetchSegment, type IndexedFile, type IndexedRowGroup, type IndexSchema, type RowGroupFill, type RowGroupIndex, type Storage, type Tier } from 'pyrmts'
-import { afterEach, beforeEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import { D1ShardIndex } from './shard-index.js'
 import { D1RowGroupIndex, type FillWrites } from './row-group-index.js'
@@ -16,11 +16,14 @@ const { DatabaseSync: SqliteDatabase } = process.getBuiltinModule('node:sqlite')
 
 type Bind = string | number | null
 
-// `D1Like` over `node:sqlite`; `batch` is a transaction, as in D1. Records
-// each `all()` (sql, binds) and each batch's statement count.
+// `D1Like` over `node:sqlite`; `batch` is a transaction, as in D1, and
+// returns each statement's rows (`results`) or write count (`meta.changes`).
+// Records each statement read (sql, binds), batched or not, and each batch's
+// statement count.
 function sqliteD1(db: DatabaseSync) {
   const selects: { sql: string; binds: Bind[] }[] = []
   const batches: number[] = []
+  const reads = new WeakMap<D1PreparedStatement, () => boolean>()
   const d1: D1Like = {
     prepare(sql: string) {
       let binds: Bind[] = []
@@ -38,6 +41,7 @@ function sqliteD1(db: DatabaseSync) {
           return { success: true, meta: { changes: Number(changes) } }
         },
       }
+      reads.set(stmt, () => db.prepare(sql).columns().length > 0)
       return stmt
     },
     async batch(statements: D1PreparedStatement[]) {
@@ -45,7 +49,7 @@ function sqliteD1(db: DatabaseSync) {
       db.exec('BEGIN')
       try {
         const results: unknown[] = []
-        for (const s of statements) results.push(await s.run!())
+        for (const s of statements) results.push(reads.get(s)!() ? await s.all() : await s.run!())
         db.exec('COMMIT')
         return results
       } catch (e) {
@@ -234,7 +238,7 @@ describe('D1RowGroupIndex.schemaSql', () => {
 describe('D1RowGroupIndex', () => {
   test('a fill is one batch: schema, row groups, files row', async () => {
     const { inner, index, batches } = await setup()
-    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    await index.fill(KEY, await indexedFile(inner))
     const etag = (await inner.head(KEY))!.etag
     expect(batches).toEqual([4])   // schema, row groups, row groups past n_rgs, files row
     expect(db.prepare('SELECT scope, key, etag, size, n_rgs, filled_at FROM pyramid_rg_files').all()).toEqual([
@@ -270,7 +274,7 @@ describe('D1RowGroupIndex', () => {
     const rows = db.prepare('SELECT * FROM pyramid_row_groups ORDER BY rg').all()
     db.exec('DELETE FROM pyramid_row_groups; DELETE FROM pyramid_rg_files')
     const { d1: d1b, batches } = sqliteD1(db)
-    await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1b, { fillChunkBytes: 1 }) })
+    await new D1RowGroupIndex(d1b, { fillChunkBytes: 1 }).fill(KEY, await indexedFile(inner))
     expect(batches).toEqual([1 + 4 + 1 + 1])
     expect(db.prepare('SELECT * FROM pyramid_row_groups ORDER BY rg').all()).toEqual(rows)
   })
@@ -506,7 +510,7 @@ describe('D1RowGroupIndex fences', () => {
 
   test('a fill writes each sorted column\'s fences, keyed by the etag, in the fill\'s batch', async () => {
     const { inner, d1, batches } = await fenced()
-    await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1, { fences: true }) })
+    await new D1RowGroupIndex(d1, { fences: true }).fill(KEY, await indexedFile(inner))
     const etag = (await inner.head(KEY))!.etag
     expect(batches).toEqual([7])   // schema, row groups, 2 row-group and 2 fence deletes, fences, files row
     expect(db.prepare('SELECT col, count(*) AS n, min(lo) AS lo, max(etag) AS etag FROM pyramid_rg_fences GROUP BY col ORDER BY col').all()).toEqual([
@@ -524,7 +528,7 @@ describe('D1RowGroupIndex fences', () => {
   test('without fences: true, a fill writes none and a lookup scans', async () => {
     const { inner, d1, batches } = await fenced()
     const index = new D1RowGroupIndex(d1)
-    await fetchShardData(inner, KEY, { rowGroupIndex: index })
+    await index.fill(KEY, await indexedFile(inner))
     expect([batches, count('pyramid_rg_fences')]).toEqual([[4], 0])
     expect(index.lookupStatement([KEY], FENCE_QUERIES[0]![1]).sql.startsWith('SELECT f.key')).toBe(true)
   })
@@ -860,5 +864,121 @@ describe('D1RowGroupIndex diff fills', () => {
     }
     // Every kind of row was written along the way.
     expect(Object.values(totals).every(n => n > 0)).toBe(true)
+  })
+})
+
+describe('D1RowGroupIndex.lookupMany', () => {
+  // The index class from a fresh copy of its module: an isolate that has
+  // loaded no schema yet.
+  async function freshIsolate(): Promise<typeof D1RowGroupIndex> {
+    vi.resetModules()
+    return (await import('./row-group-index.js')).D1RowGroupIndex
+  }
+
+  const KEYS = ['k0.parquet', 'k1.parquet', 'ts.parquet'] as const
+  const LOAD_SCHEMAS = 'SELECT fp, schema FROM "pyramid_rg_schemas" WHERE fp IN (SELECT value FROM json_each(?1))'
+
+  // Three shards, two schemas (`ts.parquet`'s ts is a TIMESTAMP), indexed in
+  // a fresh isolate; its D1's reads and batches so far cleared.
+  async function indexed() {
+    const Index = await freshIsolate()
+    const inner = memStorage(new Map())
+    await inner.put(KEYS[0], shard(1))
+    await inner.put(KEYS[1], shard(2))
+    await inner.put(KEYS[2], shard(1, 'TIMESTAMP'))
+    const { d1, selects, batches } = sqliteD1(db)
+    for (const k of KEYS) await fetchShardData(inner, k, { rowGroupIndex: new Index(d1) })
+    selects.length = 0
+    batches.length = 0
+    const fp = (key: string) => (db.prepare('SELECT schema_fp FROM pyramid_rg_files WHERE key = ?').get(key) as { schema_fp: string }).schema_fp
+    return { Index, d1, selects, batches, fp }
+  }
+
+  const REQUESTS = [
+    { keys: [KEYS[0]], query: QUERIES[1]![1] },
+    { keys: [], query: {} },
+    { keys: [KEYS[1], KEYS[2]], query: { filters: [{ col: 'device_id', values: [2600, 9999] }] } },
+    { keys: [KEYS[0], 'missing.parquet'], query: {} },
+  ]
+  // Each request's hits' row groups.
+  const hitRgs = (maps: Map<string, IndexedFile>[]) => maps.map(m => Object.fromEntries([...m].map(([k, hit]) => [k, rgsOf(hit)])))
+  const RGS = [{ [KEYS[0]]: [2] }, {}, { [KEYS[1]]: [1, 3], [KEYS[2]]: [1, 3] }, { [KEYS[0]]: [0, 1, 2, 3] }]
+
+  test('one batch, with the schemas on a fresh isolate; the same hits as a lookup per request', async () => {
+    const { Index, d1, selects, batches } = await indexed()
+    const index = new Index(d1)
+    const cold = await index.lookupMany(REQUESTS)
+    // Three lookups and the hits' schemas, every read in the one batch.
+    expect([batches, selects.length]).toEqual([[4], 4])
+    expect(hitRgs(cold)).toEqual(RGS)
+    selects.length = 0
+    batches.length = 0
+    const warm = await index.lookupMany(REQUESTS)
+    expect([batches, selects.length]).toEqual([[3], 3])
+    expect(warm).toEqual(cold)
+    expect(await Promise.all(REQUESTS.map(r => index.lookup(r.keys, r.query)))).toEqual(cold)
+  })
+
+  test('without `db.batch`, the same hits', async () => {
+    const { Index, d1, batches } = await indexed()
+    const unbatched = new Index({ prepare: sql => d1.prepare(sql) })
+    expect(hitRgs(await unbatched.lookupMany(REQUESTS))).toEqual(RGS)
+    expect(batches).toEqual([])
+  })
+
+  test('no keys, no reads', async () => {
+    const { Index, d1, selects } = await indexed()
+    expect(await new Index(d1).lookupMany([{ keys: [], query: {} }])).toEqual([new Map()])
+    expect(await new Index(d1).lookupMany([])).toEqual([])
+    expect(selects).toEqual([])
+  })
+
+  test('concurrent lookups needing a schema load it once', async () => {
+    const { Index, d1, selects, fp } = await indexed()
+    await new Index(d1).lookup([KEYS[0]], {})   // loads k0's schema, not ts's
+    selects.length = 0
+    const hits = await Promise.all(Array.from({ length: 5 }, () => new Index(d1).lookup([KEYS[2]], {})))
+    expect(selects.filter(s => s.sql === LOAD_SCHEMAS).map(s => s.binds)).toEqual([[JSON.stringify([fp(KEYS[2])])]])
+    expect(hits.map(h => rgsOf(h.get(KEYS[2])!))).toEqual(Array(5).fill([0, 1, 2, 3]))
+  })
+
+  // `d1` whose first `failures` schema loads fail.
+  function flaky(d1: D1Like, failures: number): D1Like {
+    return {
+      ...d1,
+      prepare(sql) {
+        const stmt = d1.prepare(sql)
+        if (sql !== LOAD_SCHEMAS) return stmt
+        const wrapped: D1PreparedStatement = {
+          bind(...values) { stmt.bind(...values); return wrapped },
+          async all<T>() {
+            if (failures-- > 0) throw new Error('D1 unavailable')
+            return stmt.all<T>()
+          },
+        }
+        return wrapped
+      },
+    }
+  }
+  const outcome = (r: PromiseSettledResult<Map<string, IndexedFile>>) =>
+    r.status === 'fulfilled' ? rgsOf(r.value.get(KEYS[2])!) : (r.reason as Error).message
+
+  test('lookups awaiting a schema load that fails load it themselves', async () => {
+    const { Index, d1 } = await indexed()
+    await new Index(d1).lookup([KEYS[0]], {})
+    const db1 = flaky(d1, 1)
+    const lookups = await Promise.allSettled(Array.from({ length: 3 }, () => new Index(db1).lookup([KEYS[2]], {})))
+    expect(lookups.map(outcome)).toEqual(['D1 unavailable', [0, 1, 2, 3], [0, 1, 2, 3]])
+  })
+
+  test('a failed schema load isn\'t kept: the next lookups load it once', async () => {
+    const { Index, d1, selects } = await indexed()
+    await new Index(d1).lookup([KEYS[0]], {})
+    const db1 = flaky(d1, 1)
+    expect(outcome((await Promise.allSettled([new Index(db1).lookup([KEYS[2]], {})]))[0]!)).toEqual('D1 unavailable')
+    selects.length = 0
+    const lookups = await Promise.allSettled(Array.from({ length: 3 }, () => new Index(db1).lookup([KEYS[2]], {})))
+    expect(lookups.map(outcome)).toEqual(Array(3).fill([0, 1, 2, 3]))
+    expect(selects.filter(s => s.sql === LOAD_SCHEMAS).length).toBe(1)
   })
 })

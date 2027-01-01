@@ -63,8 +63,10 @@ interface Golden {
 
 type Bind = string | number | null
 
-// `D1Like` over `node:sqlite`, with `batch` as a transaction.
+// `D1Like` over `node:sqlite`, with `batch` as a transaction returning each
+// statement's rows (`results`).
 function sqliteD1(db: InstanceType<typeof DatabaseSync>): D1Like {
+  const reads = new WeakMap<D1PreparedStatement, () => boolean>()
   return {
     prepare(sql: string) {
       let binds: Bind[] = []
@@ -79,18 +81,20 @@ function sqliteD1(db: InstanceType<typeof DatabaseSync>): D1Like {
           return { success: true }
         },
       }
+      reads.set(stmt, () => db.prepare(sql).columns().length > 0)
       return stmt
     },
     async batch(statements: D1PreparedStatement[]) {
       db.exec('BEGIN')
       try {
-        for (const s of statements) await s.run!()
+        const results: unknown[] = []
+        for (const s of statements) results.push(reads.get(s)!() ? await s.all() : await s.run!())
         db.exec('COMMIT')
+        return results
       } catch (e) {
         db.exec('ROLLBACK')
         throw e
       }
-      return []
     },
   }
 }

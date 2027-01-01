@@ -52,3 +52,9 @@ On a hit, `selectRowGroupRuns` coalesces adjacent candidate row groups into runs
 - 1 and 2: released in a dist, with tests as above.
 - 3 and 4: API + tests; ctbk adopts them (its `gbfs/api/src/rg_index.ts` `fetchSegmentIndexed`) and re-measures with `ctbk gbfs perf` / `Server-Timing` (D1 and R2 call counts and waits) and Cloudflare tail CPU.
 - Tell the ctbk session the dist sha when each part lands.
+
+## Status
+
+- **1** (`binsInRange` / `bins_in_range` closed form): done. Both languages keep the stepping loop as a test oracle: JS checks 20,000 seeded cases, Python 4,000, plus explicit boundary cases. Catches mutations of the month-start and ceil/floor boundaries. The tier walk for 1h/1d/1mo over 2013-06 → 2027-02 (124,989 bins) went from 11 ms to 0.35 µs in Node. The planner's other `addSpan` loops (`binIntervals`, the per-bin planners) emit one entry per output bin, bounded by `checkBins`, which is now O(1) too.
+- **2**, **3**: in progress.
+- **4**: dropped. With the pinned hyparquet (runsascoded#0fc2270), one `parquetReadObjects` call plans its row groups together and merges their ranges (up to 2 MB per fetch), and a D1 hit's synthetic footer holds only the candidate row groups, so a hit is one read per key. ctbk's trace confirmed it: 14 hits, one ranged `get` each; the "28–30" was its timing wrapper counting each body read as a second call.

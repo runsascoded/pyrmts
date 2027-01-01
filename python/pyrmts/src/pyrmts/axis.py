@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .types import TimeUnit
 
@@ -109,15 +109,31 @@ def ceil_to_span(t: datetime, span: ParsedTimeSpan) -> datetime:
 
 
 def bins_in_range(from_: datetime, to: datetime, bin: str) -> int:
+    """Count bins of `bin` overlapping `[from_, to)`. Bins are span-aligned,
+    so the count is the last overlapping bin's index minus the first's, plus
+    one: fixed bins are indexed from the epoch, calendar bins by year-0 month
+    index (as `floor_to_span` grids them). O(1); see
+    `specs/done/worker-request-cost.md`. Twin of JS `binsInRange`."""
+    from_, to = _ensure_utc(from_), _ensure_utc(to)
     if to <= from_:
         return 0
     span = parse_duration(bin)
-    cursor = floor_to_span(from_, span)
-    n = 0
-    while cursor < to:
-        n += 1
-        cursor = add_span(cursor, span)
-    return n
+    if span.unit not in ('mo', 'y'):
+        width = timedelta(milliseconds=span.count * _MS[span.unit])
+        return -(-(to - _EPOCH) // width) - (from_ - _EPOCH) // width
+    months = 12 * span.count if span.unit == 'y' else span.count
+    # The last month starting before `to`.
+    on_month_start = to == datetime(to.year, to.month, 1, tzinfo=timezone.utc)
+    last = _month_index(to) - on_month_start
+    return last // months - _month_index(from_) // months + 1
+
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _month_index(t: datetime) -> int:
+    """Months since year 0: `floor_to_span`'s calendar grid."""
+    return 12 * t.year + t.month - 1
 
 
 @dataclass(frozen=True)

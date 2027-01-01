@@ -1,4 +1,6 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from math import exp, log
+from random import Random
 
 import pytest
 
@@ -7,6 +9,7 @@ from pyrmts import (
     bins_in_range,
     floor_to_span,
     format_period,
+    nominal_delta_ms,
     parse_duration,
     parse_period,
     shard_periods_covering,
@@ -61,6 +64,63 @@ def test_bins_in_range():
     assert bins_in_range(f, t, '5min') == 12
     assert bins_in_range(f, t, '1h')   == 1
     assert bins_in_range(f, f, '1min') == 0
+
+
+def _bins_by_stepping(from_: datetime, to: datetime, bin: str) -> int:
+    """`bins_in_range` stepped bin by bin (its former body): the oracle its
+    closed form must match."""
+    if to <= from_:
+        return 0
+    span = parse_duration(bin)
+    n, t = 0, floor_to_span(from_, span)
+    while t < to:
+        n += 1
+        t = add_span(t, span)
+    return n
+
+
+_BINS = ['1min', '15min', '1h', '3h', '6h', '12h', '1d', '3d', '7d', '14d', '1mo', '2mo', '3mo', '5mo', '6mo', '1y', '2y', '4y']
+
+
+def test_bins_in_range_boundaries():
+    def at(*a: int) -> datetime:
+        return datetime(*a, tzinfo=UTC)
+    assert bins_in_range(at(2026, 1, 1, 0, 7), at(2026, 1, 1, 1), '15min') == 4
+    assert bins_in_range(at(2026, 1, 1, 0, 7), at(2026, 1, 1, 1, 0, 0, 1), '15min') == 5
+    assert bins_in_range(at(2026, 1, 1), at(2026, 4, 1), '1mo') == 3
+    assert bins_in_range(at(2026, 1, 1), at(2026, 4, 1), '3mo') == 1
+    assert bins_in_range(at(2026, 1, 1), at(2026, 4, 1, 0, 0, 0, 1), '3mo') == 2
+    # 5mo bins from 2025-11, 2026-04 and 2026-09 overlap 2026.
+    assert bins_in_range(at(2026, 1, 1), at(2027, 1, 1), '5mo') == 3
+    assert bins_in_range(at(2013, 6, 1), at(2027, 2, 1), '1mo') == 164
+    assert bins_in_range(at(2013, 6, 1), at(2027, 2, 1), '1y') == 15
+    assert bins_in_range(at(2026, 1, 2), at(2026, 1, 1), '1d') == 0
+    # Naive datetimes are UTC, as elsewhere in `axis`.
+    assert bins_in_range(datetime(2026, 1, 1), datetime(2026, 1, 3), '1d') == 2
+
+
+def test_bins_in_range_matches_stepping():
+    rand = Random(20261231)
+    lo = datetime(1990, 1, 1, tzinfo=UTC).timestamp()
+    hi = datetime(2030, 1, 1, tzinfo=UTC).timestamp()
+
+    def align(t: datetime, bin: str) -> datetime:
+        """Raw (to the microsecond), or floored to a day, a month or the bin."""
+        return [t, floor_to_span(t, parse_duration('1d')), floor_to_span(t, parse_duration('1mo')), floor_to_span(t, parse_duration(bin))][rand.randrange(4)]
+
+    mismatches = []
+    for _ in range(4000):
+        bin = rand.choice(_BINS)
+        # Log-uniform from a minute to ~13 years, at most 1,000 bins (the
+        # oracle's cost).
+        max_s = min(13 * 365.25 * 86_400, 1_000 * nominal_delta_ms(bin) / 1000)
+        length = timedelta(seconds=exp(log(60) + rand.random() * log(max_s / 60)))
+        from_ = align(datetime.fromtimestamp(rand.uniform(lo, hi), tz=UTC), bin)
+        to = align(from_ + length, bin)
+        got, want = bins_in_range(from_, to, bin), _bins_by_stepping(from_, to, bin)
+        if got != want:
+            mismatches.append((from_, to, bin, got, want))
+    assert mismatches == []
 
 
 def test_shard_periods_covering_calendar():

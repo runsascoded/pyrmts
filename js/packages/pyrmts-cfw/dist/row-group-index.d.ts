@@ -37,7 +37,10 @@ export declare const MAX_SEEK_RANGES = 16;
  * groups between them, so spread-out values would cost more seeked than
  * scanned (`specs/done/row-group-fences.md`). */
 export declare const SEEK_ROWS_PER_RANGE = 6;
-/** Rows a fill wrote (`put`) or would write (`diffCounts`), per table. */
+/** Rows a fill wrote (`put`) or would write (`diffCounts`), per table. Only
+ * that fill's own writes: of concurrent fills sharing a new schema, the one
+ * that lands first writes (and counts) its row. A `diffCounts` is as of when
+ * it ran; a fill landing before the `put` changes what the `put` writes. */
 export interface FillWrites {
     files: number;
     schemas: number;

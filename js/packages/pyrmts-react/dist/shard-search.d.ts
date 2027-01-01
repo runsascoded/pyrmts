@@ -21,7 +21,8 @@ export interface ShardSearchOptions {
     group?: string;
 }
 /** Entries for every present min-cover slot with a registered key:
- *  `label` = `<pyramid> · <tier>/<rung> · <start day>`, `description` =
+ *  `label` = `<pyramid> · <tier>/<rung> · <start>` (the start day, plus
+ *  its time for sub-day slots; see `fmtInstants`), `description` =
  *  full key, searchable by any of those parts (see `filterShardEntries`). */
 export declare function shardSearchEntries(covers: PyramidCoverStatus[], opts: ShardSearchOptions): ShardSearchEntry[];
 /** Multi-term AND filter: every whitespace-separated query term must match

@@ -10,8 +10,8 @@
   ],
   "license": "MIT",
   "author": "Ryan Williams <ryan@runsascoded.com>",
-  "dependencies": {
-    "pyrmts": "https://github.com/runsascoded/pyrmts#dist&path:/js/packages/pyrmts"
+  "peerDependencies": {
+    "pyrmts": "*"
   },
   "repository": {
     "type": "git",
@@ -20,7 +20,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260524.1",
-    "hyparquet-writer": "^0.15.2"
+    "hyparquet-writer": "^0.15.2",
+    "pyrmts": "0.0.0"
   },
   "sideEffects": false,
   "scripts": {

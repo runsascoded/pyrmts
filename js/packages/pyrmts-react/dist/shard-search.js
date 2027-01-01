@@ -1,8 +1,10 @@
 // Pure omnibar-entry construction + filtering for shard search — kept
 // React-free (and `use-kbd`-free) so it's unit-testable and reusable;
 // `kbd.ts` wraps it in the `useOmnibarEndpoint` hook.
+import { fmtInstants } from './fmt.js';
 /** Entries for every present min-cover slot with a registered key:
- *  `label` = `<pyramid> · <tier>/<rung> · <start day>`, `description` =
+ *  `label` = `<pyramid> · <tier>/<rung> · <start>` (the start day, plus
+ *  its time for sub-day slots; see `fmtInstants`), `description` =
  *  full key, searchable by any of those parts (see `filterShardEntries`). */
 export function shardSearchEntries(covers, opts) {
     const { hrefFor, pyramidLabel, group = 'Shards' } = opts;
@@ -13,7 +15,7 @@ export function shardSearchEntries(covers, opts) {
             for (const s of t.segments) {
                 if (s.key === undefined)
                     continue;
-                const label = `${name} · ${t.tier}/${s.shardDur} · ${s.start.slice(0, 10)}`;
+                const label = `${name} · ${t.tier}/${s.shardDur} · ${fmtInstants(s.start, s.end)[0]}`;
                 out.push({
                     id: `shard:${s.key}`,
                     label,

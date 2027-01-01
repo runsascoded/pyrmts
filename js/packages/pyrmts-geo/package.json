@@ -21,8 +21,7 @@
   "license": "MIT",
   "author": "Ryan Williams <ryan@runsascoded.com>",
   "dependencies": {
-    "s2js": "^1.44.0",
-    "pyrmts": "https://github.com/runsascoded/pyrmts#dist&path:/js/packages/pyrmts"
+    "s2js": "^1.44.0"
   },
   "repository": {
     "type": "git",
@@ -33,9 +32,11 @@
     "@types/react": "^19.2.15",
     "h3-js": "^4.4.0",
     "hyparquet-writer": "^0.15.2",
-    "react": "^19.2.6"
+    "react": "^19.2.6",
+    "pyrmts": "0.0.0"
   },
   "peerDependencies": {
+    "pyrmts": "*",
     "react": ">=18"
   },
   "peerDependenciesMeta": {

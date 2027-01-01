@@ -2,6 +2,7 @@
 // Omnibar shard search lives in the `pyrmts-react/kbd` subpath export
 // (requires the optional `use-kbd` peer).
 export { CoverTimeline, coverageWindow, monthGridlines, spotlightClass } from './cover-timeline.js';
+export { fmtInstant, fmtInstants, fmtSpan } from './fmt.js';
 export { filterShardEntries, shardSearchEntries } from './shard-search.js';
 export const VERSION = '0.0.0';
 //# sourceMappingURL=index.js.map

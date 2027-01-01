@@ -37,6 +37,11 @@ export declare const MAX_SEEK_RANGES = 16;
  * groups between them, so spread-out values would cost more seeked than
  * scanned (`specs/done/row-group-fences.md`). */
 export declare const SEEK_ROWS_PER_RANGE = 6;
+/** One `lookup`'s arguments, for `lookupMany`. */
+export interface RowGroupLookup {
+    keys: readonly string[];
+    query: RowGroupQuery;
+}
 /** Rows a fill wrote (`put`) or would write (`diffCounts`), per table. Only
  * that fill's own writes: of concurrent fills sharing a new schema, the one
  * that lands first writes (and counts) its row. A `diffCounts` is as of when
@@ -66,7 +71,14 @@ export declare class D1RowGroupIndex implements RowGroupIndex {
     };
     private seekSql;
     lookup(keys: readonly string[], query: RowGroupQuery): Promise<Map<string, IndexedFile>>;
+    /** Each request's `lookup`, in one round trip: their statements run as one
+     * `db.batch` (or, without `batch`, concurrently). The hits' schemas not yet
+     * in the isolate's memo load after, once, unless the isolate has none yet:
+     * then the batch reads them too. */
+    lookupMany(requests: readonly RowGroupLookup[]): Promise<Map<string, IndexedFile>[]>;
+    private readAll;
     private loadSchemas;
+    private querySchemas;
     fill(key: string, file: IndexedFile): Promise<void>;
     /** Write a fill built elsewhere (`rowGroupFill`, or pyrmts' Python writer),
      * e.g. one a writer sent through a proxy. `shouldFill` doesn't apply; the

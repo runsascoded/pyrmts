@@ -44,3 +44,48 @@ Also keep what's there: the fp check, batch-required, and a concurrent pair of f
 ## ctbk's side
 
 Once this lands, ctbk bumps its pin in `gbfs/api`, returns and prints rows written, adds `ctbk gbfs rgi fill -n`, and asserts the "after" column in its own `rg_index.test.ts`. Tell the ctbk session (`uds:/tmp/cc-socks/` address in its messages, or `ListAgents`) the dist SHA when it's ready.
+
+## Implementation (final state)
+
+Implemented as suggested, with these decisions and additions:
+
+- **Fence definition changes: an exact diff, no version.** Per `fill.fences` element, a second delete removes this etag's fences whose `(col, rg)` is in the element but whose `lo` isn't the element's, then `INSERT OR IGNORE` adds what's missing. With the first delete (other etags, `rg >= n_rgs`, unfenced columns), the key's fences end exactly as the fill's, whatever wrote them before, so a changed fence definition rewrites only the fences it changed (2 rows each) and needs no stored version. It costs reads only: `(col, rg) IN (…)` / `(col, rg, lo) NOT IN (…)` over `json_each`, each built once per statement.
+- **`filled_at`** stays put unless the files row changes (etag, size, schema fp or `n_rgs`). It means when the index first held this version of the file; a refill that only adds fences or changes stats doesn't move it. Nothing in pyrmts or ctbk reads it.
+- **`put` returns `FillWrites`**, `{files, schemas, rowGroups, fences}`, summing each batch result's `meta.rows_written` (what D1 bills), else `meta.changes`, else 0 (a `D1Like` that reports neither).
+- **`diffCounts(fill)`** returns the same shape without writing. Each fill statement carries the `SELECT count(*)` of the rows it would write against the index before the fill (the statements write disjoint rows, so none depends on an earlier one). They run as separate `all()`s, not a batch.
+- **Python.** `fill_statements` builds the same statements (the goldens check it). D1's REST batch isn't documented as a transaction, so `fill_statements(…, transactional=False)` puts a `DELETE` of the files row first: until the last statement writes it back, the key is a miss, as before. `D1RowGroupIndexSink` defaults to that (2 more rows per fill, the files row's delete and insert); `transactional=True` drops it. No consumer uses the REST sink today (ctbk posts fills to its Worker, whose `put` batches through the binding).
+- The "statements run one at a time" tests are gone; `put` already required `db.batch`.
+
+### Measured (Miniflare's D1)
+
+A scratch script (not committed) against Miniflare's D1: fills from `rowGroupFill`, `n` row groups, 2 fenced columns (`2n` fences). For every statement `rows_written` equals `changes`; `diffCounts` equals `put`'s counts; a replay writes 0; the index equals a fresh fill's.
+
+| fill | n = 400: rows written | rows read |
+|---|---:|---:|
+| first fill | 1,202 | 2,004 |
+| identical refill | 0 | 6,808 |
+| adding fences | 800 | 2,004 |
+| fewer stats columns (one fenced column dropped) | 800 | 4,804 |
+| new etag, one row group 1 row shorter | 1,998 | 3,603 |
+| new etag, last 4 row groups gone | 1,597 | 3,586 |
+| same etag, one fence's `lo` differs | 2 | 7,608 |
+| fill without fences on a fenced index | 800 | 2,801 |
+
+Reads scale linearly (n = 40 read a tenth as many); an identical refill reads ~17 rows per row group, which D1 prices at a thousandth of a written row each. In the "one row group shorter" row, every later row group's `row_start` shifts, so 397 of 400 are rewritten: a real rewrite usually changes most row groups anyway.
+
+### Acceptance, as implemented
+
+For `n` row groups and `f` fences (the tests: 40 and 160, `row-group-index.sqlite.test.ts` "diff fills"; Python, 10 and 30, `test_refills_write_only_what_differs`). Before this change, a refill from `n`, `f` to `n'`, `f'` wrote `n + n' + f + f' + 2` (every old row deleted, every new one inserted, the files row both); a first fill wrote `n + f + 1` (+1 new schema), as it still does.
+
+| refill | rows written |
+|---|---|
+| identical | 0 |
+| adding fences | f |
+| without fences (an older writer's fill) | f (deletes) |
+| `statsCols` changed, same etag | n + the fences of columns it stops or starts fencing |
+| the same bytes under a new etag | 2f + 1 |
+| new etag, k row groups changed | k + 2f + 1 |
+| new etag, last t row groups gone | t + f + f' + 1 |
+| a fence's `lo` differs (definition change) | 2 per fence |
+
+A seeded random sequence of 60 refills (stats columns, etags, truncation, fences dropped, `lo` changed, row counts changed) checks `diffCounts` = `put` and the index = a fresh fill's after each.

@@ -764,43 +764,73 @@ def fill_statements(
     row_groups_table: str = ROW_GROUPS_TABLE,
     fences_table: str = FENCES_TABLE,
     fences: bool = False,
+    transactional: bool = True,
 ) -> list[dict]:
-    """`D1RowGroupIndex.fillStatements`: `[{sql, binds}]`, to run as one
-    batch. Run one at a time, they still never leave a files row without all
-    its row groups and fences (the files row is deleted first and inserted
-    last). With `fences` (`D1RowGroupIndex`'s `fences: true`), the fill's
-    fences are written too."""
+    """`D1RowGroupIndex.fillStatements`: `[{sql, binds}]`, writing only the
+    rows that differ from what's indexed (a replayed fill writes nothing).
+    With `fences` (`D1RowGroupIndex`'s `fences: true`), the fill's fences are
+    written too. Run them as one transaction: one at a time, a reader between
+    them could see a files row over a partial fill. Without `transactional`
+    (a batch that may run partway, as a D1 REST batch isn't documented as a
+    transaction), the files row is deleted first, so until the last statement
+    puts it back the key is a miss (costing that row's delete and insert)."""
     files, schemas, rgs = quote_ident(files_table), quote_ident(schemas_table), quote_ident(row_groups_table)
     fnc = quote_ident(fences_table) if fences else None
-    key = fill['key']
-    insert = (
+    key, etag, n_rgs = fill['key'], fill['etag'], fill['nRgs']
+
+    def j(i: int) -> str:
+        return f"json_extract(j.value, '$[{i}]')"
+
+    rg_cols = ('row_start', 'num_rows', 'stats', 'chunks')
+    upsert_rgs = (
         f'INSERT INTO {rgs} (scope, key, rg, row_start, num_rows, stats, chunks)\n'
-        f"SELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n"
-        f"  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\n"
-        f'FROM json_each(?3) j'
+        f'SELECT ?1, ?2, {j(0)}, {j(1)}, {j(2)}, {j(3)}, {j(4)}\n'
+        f'FROM json_each(?3) j WHERE true\n'
+        f'ON CONFLICT (scope, key, rg) DO UPDATE SET {", ".join(f"{c} = excluded.{c}" for c in rg_cols)}\n'
+        f'WHERE {" OR ".join(f"{rgs}.{c} IS NOT excluded.{c}" for c in rg_cols)}'
     )
-    insert_fences = (
-        f'INSERT INTO {fnc} (scope, key, etag, col, lo, rg)\n'
-        f"SELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\n"
-        f'FROM json_each(?4) j'
-    )
-    return [
-        {'sql': f'DELETE FROM {files} WHERE scope = ?1 AND key = ?2', 'binds': [scope, key]},
-        {'sql': f'DELETE FROM {rgs} WHERE scope = ?1 AND key = ?2', 'binds': [scope, key]},
-        *([] if fnc is None else [{'sql': f'DELETE FROM {fnc} WHERE scope = ?1 AND key = ?2', 'binds': [scope, key]}]),
+    stmts = [
+        *([] if transactional else [{'sql': f'DELETE FROM {files} WHERE scope = ?1 AND key = ?2', 'binds': [scope, key]}]),
         {'sql': f'INSERT OR IGNORE INTO {schemas} (fp, schema) VALUES (?1, ?2)', 'binds': [fill['fp'], fill['schema']]},
-        *({'sql': insert, 'binds': [scope, key, chunk]} for chunk in fill['rowGroups']),
-        *([] if fnc is None else (
-            {'sql': insert_fences, 'binds': [scope, key, fill['etag'], chunk]} for chunk in fill.get('fences', [])
-        )),
-        {
-            'sql': (
-                f'INSERT OR REPLACE INTO {files} (scope, key, etag, size, schema_fp, n_rgs, filled_at)\n'
-                f'VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)'
-            ),
-            'binds': [scope, key, fill['etag'], fill['size'], fill['fp'], fill['nRgs'], fill['filledAt']],
-        },
+        *({'sql': upsert_rgs, 'binds': [scope, key, chunk]} for chunk in fill['rowGroups']),
+        {'sql': f'DELETE FROM {rgs} WHERE scope = ?1 AND key = ?2 AND rg >= ?3', 'binds': [scope, key, n_rgs]},
     ]
+    if fnc is not None:
+        chunks = fill.get('fences', [])
+        cols = list(dict.fromkeys(f[0] for chunk in chunks for f in json.loads(chunk)))
+        stmts.append({
+            'sql': (
+                f'DELETE FROM {fnc} WHERE scope = ?1 AND key = ?2 AND '
+                f'(etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))'
+            ),
+            'binds': [scope, key, etag, n_rgs, _js_json(cols)],
+        })
+        # A fence of the same column and row group whose `lo` differs (the
+        # fence definition changed): deleted, so the insert replaces it.
+        stale = (
+            f'DELETE FROM {fnc} WHERE scope = ?1 AND key = ?2 AND etag = ?3\n'
+            f'AND (col, rg) IN (SELECT {j(0)}, {j(1)} FROM json_each(?4) j)\n'
+            f'AND (col, rg, lo) NOT IN (SELECT {j(0)}, {j(1)}, {j(2)} FROM json_each(?4) j)'
+        )
+        insert_fences = (
+            f'INSERT OR IGNORE INTO {fnc} (scope, key, etag, col, lo, rg)\n'
+            f'SELECT ?1, ?2, ?3, {j(0)}, {j(2)}, {j(1)}\n'
+            f'FROM json_each(?4) j'
+        )
+        for chunk in chunks:
+            binds = [scope, key, etag, chunk]
+            stmts += [{'sql': stale, 'binds': binds}, {'sql': insert_fences, 'binds': binds}]
+    file_cols = ('etag', 'size', 'schema_fp', 'n_rgs')
+    stmts.append({
+        'sql': (
+            f'INSERT INTO {files} (scope, key, etag, size, schema_fp, n_rgs, filled_at)\n'
+            f'VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\n'
+            f'ON CONFLICT (scope, key) DO UPDATE SET {", ".join(f"{c} = excluded.{c}" for c in (*file_cols, "filled_at"))}\n'
+            f'WHERE {" OR ".join(f"{files}.{c} IS NOT excluded.{c}" for c in file_cols)}'
+        ),
+        'binds': [scope, key, etag, fill['size'], fill['fp'], n_rgs, fill['filledAt']],
+    })
+    return stmts
 
 
 # ---- sinks: where a writer sends fills ----
@@ -834,8 +864,11 @@ class D1RowGroupIndexSink:
     """Runs each fill's statements against D1's REST API as one batch
     (`pyrmts.d1.d1_batch`). Needs a D1 write token (`CLOUDFLARE_API_TOKEN`).
     `fences` writes sorted columns' fences too (the fences table must exist;
-    readers seek them with `D1RowGroupIndex`'s `fences: true`). `batch`
-    overrides the call (tests)."""
+    readers seek them with `D1RowGroupIndex`'s `fences: true`). A REST batch
+    isn't documented as a transaction, so by default each fill deletes and
+    rewrites the key's files row around the rest (`fill_statements`'
+    `transactional`); `transactional=True` skips that. `batch` overrides the
+    call (tests)."""
     database_id: str | None = None
     scope: str = ''
     files_table: str = FILES_TABLE
@@ -843,13 +876,14 @@ class D1RowGroupIndexSink:
     row_groups_table: str = ROW_GROUPS_TABLE
     fences_table: str = FENCES_TABLE
     fences: bool = False
+    transactional: bool = False
     batch: Callable[[list[dict]], Any] | None = None
 
     def put(self, fill: dict) -> None:
         stmts = fill_statements(
             fill, scope=self.scope, files_table=self.files_table,
             schemas_table=self.schemas_table, row_groups_table=self.row_groups_table,
-            fences_table=self.fences_table, fences=self.fences,
+            fences_table=self.fences_table, fences=self.fences, transactional=self.transactional,
         )
         if self.batch is not None:
             self.batch(stmts)

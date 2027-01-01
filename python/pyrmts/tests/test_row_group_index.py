@@ -221,25 +221,131 @@ def test_d1_sink_runs_the_fill_statements_as_one_batch():
     fill = golden_fill(case)
     D1RowGroupIndexSink(scope=GOLDEN['scope'], fences=True, batch=batches.append).put(fill)
     D1RowGroupIndexSink(scope=GOLDEN['scope'], batch=batches.append).put(fill)
-    assert [[s['sql'].split('\n')[0] for s in b] for b in batches] == [
+    D1RowGroupIndexSink(scope=GOLDEN['scope'], fences=True, transactional=True, batch=batches.append).put(fill)
+    delete_files = {'sql': 'DELETE FROM "pyramid_rg_files" WHERE scope = ?1 AND key = ?2', 'binds': [GOLDEN['scope'], GOLDEN['key']]}
+    assert [[s['sql'].split('\n')[0] for s in b] for b in batches[:2]] == [
         [
             'DELETE FROM "pyramid_rg_files" WHERE scope = ?1 AND key = ?2',
-            'DELETE FROM "pyramid_row_groups" WHERE scope = ?1 AND key = ?2',
-            'DELETE FROM "pyramid_rg_fences" WHERE scope = ?1 AND key = ?2',
             'INSERT OR IGNORE INTO "pyramid_rg_schemas" (fp, schema) VALUES (?1, ?2)',
             *['INSERT INTO "pyramid_row_groups" (scope, key, rg, row_start, num_rows, stats, chunks)'] * 5,
-            *['INSERT INTO "pyramid_rg_fences" (scope, key, etag, col, lo, rg)'] * 2,
-            'INSERT OR REPLACE INTO "pyramid_rg_files" (scope, key, etag, size, schema_fp, n_rgs, filled_at)',
+            'DELETE FROM "pyramid_row_groups" WHERE scope = ?1 AND key = ?2 AND rg >= ?3',
+            'DELETE FROM "pyramid_rg_fences" WHERE scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))',
+            *[
+                'DELETE FROM "pyramid_rg_fences" WHERE scope = ?1 AND key = ?2 AND etag = ?3',
+                'INSERT OR IGNORE INTO "pyramid_rg_fences" (scope, key, etag, col, lo, rg)',
+            ] * 2,
+            'INSERT INTO "pyramid_rg_files" (scope, key, etag, size, schema_fp, n_rgs, filled_at)',
         ],
         [
             'DELETE FROM "pyramid_rg_files" WHERE scope = ?1 AND key = ?2',
-            'DELETE FROM "pyramid_row_groups" WHERE scope = ?1 AND key = ?2',
             'INSERT OR IGNORE INTO "pyramid_rg_schemas" (fp, schema) VALUES (?1, ?2)',
             *['INSERT INTO "pyramid_row_groups" (scope, key, rg, row_start, num_rows, stats, chunks)'] * 5,
-            'INSERT OR REPLACE INTO "pyramid_rg_files" (scope, key, etag, size, schema_fp, n_rgs, filled_at)',
+            'DELETE FROM "pyramid_row_groups" WHERE scope = ?1 AND key = ?2 AND rg >= ?3',
+            'INSERT INTO "pyramid_rg_files" (scope, key, etag, size, schema_fp, n_rgs, filled_at)',
         ],
     ]
-    assert batches[0] == case['statements']
+    # A REST batch isn't documented as a transaction: by default the files
+    # row is deleted first; `transactional` runs golden.json's statements.
+    assert [batches[0], batches[2]] == [[delete_files, *case['statements']], case['statements']]
+
+
+# ---- refills write only what differs ----
+
+def _index_state(db: sqlite3.Connection) -> list[list[tuple]]:
+    """The index's rows, all but `filled_at`."""
+    return [db.execute(sql).fetchall() for sql in (
+        'SELECT scope, key, etag, size, schema_fp, n_rgs FROM pyramid_rg_files ORDER BY scope, key',
+        'SELECT * FROM pyramid_rg_schemas ORDER BY fp',
+        'SELECT * FROM pyramid_row_groups ORDER BY scope, key, rg',
+        'SELECT *, typeof(lo) FROM pyramid_rg_fences ORDER BY scope, key, etag, col, lo, rg',
+    )]
+
+
+def _indexed(*fills: dict, transactional: bool = True) -> tuple[list[int], list[list[tuple]]]:
+    """Rows each fill's statements wrote (one transaction per fill), and the
+    index after the last."""
+    db = sqlite3.connect(':memory:', isolation_level=None)
+    for sql in schema_sql():
+        db.execute(sql)
+    written = []
+    for fill in fills:
+        before = db.total_changes
+        db.execute('BEGIN')
+        for s in fill_statements(fill, fences=True, transactional=transactional):
+            db.execute(s['sql'], s['binds'])
+        db.execute('COMMIT')
+        written.append(db.total_changes - before)
+    return written, _index_state(db)
+
+
+def _dumps(v: list) -> str:
+    """As `JSON.stringify` writes these (SQLite keeps a subtree's escapes, so
+    `\\u00e9` for `é` would be another `stats`)."""
+    return json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+
+
+def _rows(fill: dict) -> list[list]:
+    return [r for chunk in fill['rowGroups'] for r in json.loads(chunk)]
+
+
+def _fence_rows(fill: dict) -> list[list]:
+    return [f for chunk in fill.get('fences', []) for f in json.loads(chunk)]
+
+
+def _without_fences(fill: dict) -> dict:
+    return {k: v for k, v in fill.items() if k != 'fences'}
+
+
+def _truncated(fill: dict, keep: int, etag: str) -> dict:
+    return {
+        **fill, 'etag': etag, 'nRgs': keep,
+        'rowGroups': [_dumps([r for r in _rows(fill) if r[0] < keep])],
+        'fences': [_dumps([f for f in _fence_rows(fill) if f[1] < keep])],
+    }
+
+
+def _lo_shifted(fill: dict, i: int) -> dict:
+    fences = _fence_rows(fill)
+    fences[i] = [fences[i][0], fences[i][1], f'~{fences[i][2]}']
+    return {**fill, 'fences': [_dumps(fences)]}
+
+
+# sorted.parquet: 10 row groups; `cell`, `eq` and `n` fenced (30 fences).
+SORTED = golden_fill(CASES['sorted'])
+REFILLS = [
+    # (name, the fill before (None: an empty index), the fill, rows written)
+    ('first fill', None, SORTED, 1 + 1 + 10 + 30),
+    ('identical refill', SORTED, SORTED, 0),
+    ('refill adding fences', _without_fences(SORTED), SORTED, 30),
+    ('refill without fences', SORTED, _without_fences(SORTED), 30),
+    ('the same bytes under a new etag', SORTED, {**SORTED, 'etag': 'e2'}, 1 + 30 + 30),
+    ('a new etag, the last 2 row groups gone', SORTED, _truncated(SORTED, 8, 'e2'), 1 + 2 + 30 + 24),
+    ('a fence whose lo differs', _lo_shifted(SORTED, 4), SORTED, 2),
+]
+
+
+@pytest.mark.parametrize('before, fill, rows', [r[1:] for r in REFILLS], ids=[r[0] for r in REFILLS])
+def test_refills_write_only_what_differs(before, fill, rows):
+    written, state = _indexed(*([] if before is None else [before]), fill, fill)
+    assert (written[-2:], state) == ([rows, 0], _indexed(fill)[1])
+
+
+def test_non_transactional_refill_rewrites_the_files_row():
+    assert _indexed(SORTED, SORTED, transactional=False)[0] == [42, 2]
+
+
+def test_non_transactional_statements_keep_the_key_a_miss_until_complete():
+    db = sqlite3.connect(':memory:', isolation_level=None)
+    for sql in schema_sql():
+        db.execute(sql)
+    for s in fill_statements(SORTED, fences=True):
+        db.execute(s['sql'], s['binds'])
+    fill = _truncated(_lo_shifted(SORTED, 4), 8, 'e2')
+    files = []
+    for s in fill_statements(fill, fences=True, transactional=False):
+        db.execute(s['sql'], s['binds'])
+        files.append(db.execute('SELECT etag FROM pyramid_rg_files').fetchall())
+    assert (files, _index_state(db)) == ([*[[]] * (len(files) - 1), [('e2',)]], _indexed(fill)[1])
 
 
 def test_post_sink_posts_the_fill():

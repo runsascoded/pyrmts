@@ -5,11 +5,11 @@
 
 import type { DatabaseSync } from 'node:sqlite'
 import { parquetWriteBuffer } from 'hyparquet-writer'
-import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, rowGroupFill, syntheticMetadata, type FetchOptions, type FetchSegment, type IndexedFile, type IndexedRowGroup, type IndexSchema, type RowGroupIndex, type Storage, type Tier } from 'pyrmts'
+import { fetchShardData, memRowGroupIndex, memStorage, parquetBackend, rowGroupFill, syntheticMetadata, type FetchOptions, type FetchSegment, type IndexedFile, type IndexedRowGroup, type IndexSchema, type RowGroupFill, type RowGroupIndex, type Storage, type Tier } from 'pyrmts'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import type { D1Like, D1PreparedStatement } from './d1.js'
 import { D1ShardIndex } from './shard-index.js'
-import { D1RowGroupIndex } from './row-group-index.js'
+import { D1RowGroupIndex, type FillWrites } from './row-group-index.js'
 
 // See shard-index.sqlite.test.ts: load `node:sqlite` outside Vite's resolver.
 const { DatabaseSync: SqliteDatabase } = process.getBuiltinModule('node:sqlite')
@@ -34,8 +34,8 @@ function sqliteD1(db: DatabaseSync) {
           return { results: db.prepare(sql).all(...binds) as T[] }
         },
         async run() {
-          db.prepare(sql).run(...binds)
-          return { success: true }
+          const { changes } = db.prepare(sql).run(...binds)
+          return { success: true, meta: { changes: Number(changes) } }
         },
       }
       return stmt
@@ -232,11 +232,11 @@ describe('D1RowGroupIndex.schemaSql', () => {
 })
 
 describe('D1RowGroupIndex', () => {
-  test('a fill is one batch: deletes, schema, row groups, files row', async () => {
+  test('a fill is one batch: schema, row groups, files row', async () => {
     const { inner, index, batches } = await setup()
     await fetchShardData(inner, KEY, { rowGroupIndex: index })
     const etag = (await inner.head(KEY))!.etag
-    expect(batches).toEqual([5])
+    expect(batches).toEqual([4])   // schema, row groups, row groups past n_rgs, files row
     expect(db.prepare('SELECT scope, key, etag, size, n_rgs, filled_at FROM pyramid_rg_files').all()).toEqual([
       { scope: '', key: KEY, etag, size: (await inner.head(KEY))!.size, n_rgs: 4, filled_at: 1234 },
     ])
@@ -271,7 +271,7 @@ describe('D1RowGroupIndex', () => {
     db.exec('DELETE FROM pyramid_row_groups; DELETE FROM pyramid_rg_files')
     const { d1: d1b, batches } = sqliteD1(db)
     await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1b, { fillChunkBytes: 1 }) })
-    expect(batches).toEqual([3 + 4 + 1])
+    expect(batches).toEqual([1 + 4 + 1 + 1])
     expect(db.prepare('SELECT * FROM pyramid_row_groups ORDER BY rg').all()).toEqual(rows)
   })
 
@@ -329,20 +329,6 @@ describe('D1RowGroupIndex', () => {
     const fill = (await rowGroupFill(KEY, file))!
     const err = await new D1RowGroupIndex(d1).put({ ...fill, fp: '0000000000000000' }).catch(e => e)
     expect([err.message, batches]).toEqual([`D1RowGroupIndex.put: ${KEY}: fp 0000000000000000 isn't the schema's fingerprint`, []])
-  })
-
-  test('the statements, run one at a time, never leave a files row without all its row groups', async () => {
-    const { inner, d1, index } = await setup()
-    await fetchShardData(inner, KEY, { rowGroupIndex: index })   // an earlier fill
-    const file = await indexedFile(inner)
-    const fill = (await rowGroupFill(KEY, { ...file, etag: 'e2' }, { fillChunkBytes: 1 }))!
-    const stmts = new D1RowGroupIndex(d1).fillStatements(fill)
-    const states: [number, number][] = []
-    for (const { sql, binds } of stmts) {
-      db.prepare(sql).run(...binds as Bind[])
-      states.push([count('pyramid_rg_files'), count('pyramid_row_groups')])
-    }
-    expect(states).toEqual([[0, 4], [0, 0], [0, 0], [0, 1], [0, 2], [0, 3], [0, 4], [1, 4]])
   })
 
   test('a rewritten shard conflicts, falls back, and refills with the new etag', async () => {
@@ -522,7 +508,7 @@ describe('D1RowGroupIndex fences', () => {
     const { inner, d1, batches } = await fenced()
     await fetchShardData(inner, KEY, { rowGroupIndex: new D1RowGroupIndex(d1, { fences: true }) })
     const etag = (await inner.head(KEY))!.etag
-    expect(batches).toEqual([7])   // 3 deletes, schema, row groups, fences, files row
+    expect(batches).toEqual([7])   // schema, row groups, 2 row-group and 2 fence deletes, fences, files row
     expect(db.prepare('SELECT col, count(*) AS n, min(lo) AS lo, max(etag) AS etag FROM pyramid_rg_fences GROUP BY col ORDER BY col').all()).toEqual([
       { col: 'device_id', n: 40, lo: 0, etag },
       { col: 'station_id', n: 40, lo: 's00000', etag },
@@ -539,7 +525,7 @@ describe('D1RowGroupIndex fences', () => {
     const { inner, d1, batches } = await fenced()
     const index = new D1RowGroupIndex(d1)
     await fetchShardData(inner, KEY, { rowGroupIndex: index })
-    expect([batches, count('pyramid_rg_fences')]).toEqual([[5], 0])
+    expect([batches, count('pyramid_rg_fences')]).toEqual([[4], 0])
     expect(index.lookupStatement([KEY], FENCE_QUERIES[0]![1]).sql.startsWith('SELECT f.key')).toBe(true)
   })
 
@@ -643,21 +629,6 @@ describe('D1RowGroupIndex fences', () => {
     expect(errors).toEqual([])
   })
 
-  test('the statements, run one at a time, never leave a files row without all its fences', async () => {
-    const { inner, d1 } = await fenced()
-    const index = new D1RowGroupIndex(d1, { fences: true })
-    await fetchShardData(inner, KEY, { rowGroupIndex: index })   // an earlier fill
-    const fill = (await rowGroupFill(KEY, { ...(await indexedFile(inner)), etag: 'e2' }, { fillChunkBytes: 2000 }))!
-    const states: [number, number][] = []
-    for (const { sql, binds } of index.fillStatements(fill)) {
-      db.prepare(sql).run(...binds as Bind[])
-      states.push([count('pyramid_rg_files'), count('pyramid_rg_fences')])
-    }
-    expect(fill.fences!.length).toBeGreaterThan(1)
-    expect(states.at(-1)).toEqual([1, 160])
-    expect(states.slice(0, -1).every(([files]) => files === 0)).toBe(true)
-  })
-
   test('drop deletes a key\'s fences too', async () => {
     const { inner, d1 } = await fenced()
     const index = new D1RowGroupIndex(d1, { fences: true })
@@ -716,5 +687,140 @@ describe('D1RowGroupIndex fences', () => {
       }
     }
     expect([checked, seeked]).toEqual([480, 480])
+  })
+})
+
+describe('D1RowGroupIndex diff fills', () => {
+  // 40 row groups of 250 rows; every column (4) is fenced: 160 fences.
+  const RG = 250
+  const TABLES = [
+    ['pyramid_rg_files', 'scope, key, etag, size, schema_fp, n_rgs', 'scope, key'],
+    ['pyramid_rg_schemas', '*', 'fp'],
+    ['pyramid_row_groups', '*', 'scope, key, rg'],
+    ['pyramid_rg_fences', '*, typeof(lo) AS t', 'scope, key, etag, col, lo, rg'],
+  ] as const
+  // Everything but `filled_at` (kept while the file's version is).
+  const state = (d: DatabaseSync) => TABLES.map(([t, cols, order]) => d.prepare(`SELECT ${cols} FROM ${t} ORDER BY ${order}`).all())
+  // The index a fill writes into an empty D1.
+  async function fresh(fill: RowGroupFill) {
+    const d = new SqliteDatabase(':memory:')
+    for (const sql of D1RowGroupIndex.schemaSql()) d.exec(sql)
+    await new D1RowGroupIndex(sqliteD1(d).d1, { fences: true }).put(fill)
+    const out = state(d)
+    d.close()
+    return out
+  }
+  const ZERO: FillWrites = { files: 0, schemas: 0, rowGroups: 0, fences: 0 }
+
+  // A fill's row groups and fences as one JSON element each.
+  const rows = (f: RowGroupFill) => f.rowGroups.flatMap(c => JSON.parse(c) as [number, number, number, unknown, unknown][])
+  const fenceRows = (f: RowGroupFill) => (f.fences ?? []).flatMap(c => JSON.parse(c) as [string, number, unknown][])
+  const noFences = ({ fences: _, ...f }: RowGroupFill): RowGroupFill => f
+  // Its first `keep` row groups, as a file rewritten without the rest.
+  const truncated = (f: RowGroupFill, keep: number): RowGroupFill => ({
+    ...f, nRgs: keep,
+    rowGroups: [JSON.stringify(rows(f).filter(([rg]) => rg < keep))],
+    ...(f.fences === undefined ? {} : { fences: [JSON.stringify(fenceRows(f).filter(([, rg]) => rg < keep))] }),
+  })
+  // Fence `i` with another `lo`, as if the fence definition had changed.
+  const loShifted = (f: RowGroupFill, i: number): RowGroupFill => ({
+    ...f, fences: [JSON.stringify(fenceRows(f).map((x, j) => j === i ? [x[0], x[1], `~${String(x[2])}`] : x))],
+  })
+  // Row groups `rgs` with a row fewer.
+  const shrunk = (f: RowGroupFill, rgs: number[]): RowGroupFill => ({
+    ...f, rowGroups: [JSON.stringify(rows(f).map(([rg, s, n, st, ch]) => [rg, s, rgs.includes(rg) ? n - 1 : n, st, ch]))],
+  })
+
+  async function fills() {
+    const { inner, d1 } = await setup(shard(1, 'INT64', RG))
+    const file = await indexedFile(inner)
+    const fill = async (f: IndexedFile, opts: { statsCols?: string[] } = {}) => (await rowGroupFill(KEY, f, { now: () => 1234, ...opts }))!
+    await inner.put(KEY, shard(2, 'INT64', RG))
+    const rewritten = await indexedFile(inner)
+    return {
+      d1,
+      base: await fill(file),
+      sameBytesNewEtag: await fill({ ...file, etag: 'e2' }),
+      rewritten: await fill(rewritten),
+      stationStats: await fill(file, { statsCols: ['station_id'] }),
+    }
+  }
+  type Fills = Awaited<ReturnType<typeof fills>>
+
+  // [name, the fill before (none: an empty index), the fill, rows written]
+  const CASES: [string, ((f: Fills) => RowGroupFill) | null, (f: Fills) => RowGroupFill, Partial<FillWrites>][] = [
+    ['first fill', null, f => f.base, { files: 1, schemas: 1, rowGroups: 40, fences: 160 }],
+    ['identical refill', f => f.base, f => f.base, {}],
+    ['refill adding fences (from an older writer\'s fill)', f => noFences(f.base), f => f.base, { fences: 160 }],
+    ['refill without fences: they\'re deleted', f => f.base, f => noFences(f.base), { fences: 160 }],
+    ['statsCols changed, same etag', f => f.base, f => f.stationStats, { rowGroups: 40, fences: 120 }],
+    ['the same bytes under a new etag: fences rewritten', f => f.base, f => f.sameBytesNewEtag, { files: 1, fences: 320 }],
+    ['a rewritten file', f => f.base, f => f.rewritten, { files: 1, rowGroups: 40, fences: 320 }],
+    ['a new etag, 3 row groups changed', f => f.base, f => shrunk(f.sameBytesNewEtag, [3, 7, 39]), { files: 1, rowGroups: 3, fences: 320 }],
+    ['a new etag, the last 4 row groups gone', f => f.base, f => truncated(f.sameBytesNewEtag, 36), { files: 1, rowGroups: 4, fences: 160 + 144 }],
+    ['a fence whose lo differs (its definition changed)', f => loShifted(f.base, 7), f => f.base, { fences: 2 }],
+  ]
+
+  test.each(CASES)('%s: diffCounts predicts put; the index is as a fresh fill leaves it; a replay writes nothing', async (_name, before, after, writes) => {
+    const f = await fills()
+    const index = new D1RowGroupIndex(f.d1, { fences: true })
+    if (before !== null) await index.put(before(f))
+    const fill = after(f)
+    const expected = { ...ZERO, ...writes }
+    expect(await index.diffCounts(fill)).toEqual(expected)
+    expect(await index.put(fill)).toEqual(expected)
+    expect(state(db)).toEqual(await fresh(fill))
+    expect([await index.diffCounts(fill), await index.put(fill)]).toEqual([ZERO, ZERO])
+  })
+
+  test('without fences: true, a fill leaves fences alone', async () => {
+    const f = await fills()
+    await new D1RowGroupIndex(f.d1, { fences: true }).put(f.base)
+    const index = new D1RowGroupIndex(f.d1)
+    expect([await index.diffCounts(f.stationStats), await index.put(f.stationStats)]).toEqual([
+      { ...ZERO, rowGroups: 40 },
+      { ...ZERO, rowGroups: 40 },
+    ])
+    expect(count('pyramid_rg_fences')).toBe(160)
+  })
+
+  test('filled_at is when the index first held this version of the file', async () => {
+    const f = await fills()
+    const index = new D1RowGroupIndex(f.d1, { fences: true })
+    const filledAt = () => db.prepare('SELECT filled_at FROM pyramid_rg_files').get()
+    await index.put({ ...f.base, filledAt: 1 })
+    await index.put({ ...f.base, filledAt: 2 })
+    await index.put({ ...f.stationStats, filledAt: 3 })
+    expect(filledAt()).toEqual({ filled_at: 1 })
+    await index.put({ ...f.rewritten, filledAt: 4 })
+    expect(filledAt()).toEqual({ filled_at: 4 })
+  })
+
+  test('random refills: diffCounts predicts put, which leaves the index as a fresh fill would', async () => {
+    let seed = 11
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31
+    const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)]!
+    const f = await fills()
+    const { inner } = await setup(shard(1, 'INT64', RG))
+    const file = await indexedFile(inner)
+    const statsSets = [['ts', 'value'], ['device_id'], []]
+    const bases = [f.base, f.rewritten, f.stationStats, ...await Promise.all(statsSets.map(async statsCols => (await rowGroupFill(KEY, file, { statsCols, now: () => 0 }))!))]
+    const index = new D1RowGroupIndex(f.d1, { fences: true })
+    const totals = { ...ZERO }
+    for (let i = 0; i < 60; i++) {
+      let fill = pick(bases)
+      if (rand() < 0.5) fill = { ...fill, etag: pick(['e1', 'e2', 'e3']) }
+      if (rand() < 0.3) fill = truncated(fill, pick([36, 20, 5]))
+      if (rand() < 0.2) fill = noFences(fill)
+      if (rand() < 0.2 && fill.fences !== undefined) fill = loShifted(fill, Math.floor(rand() * fenceRows(fill).length))
+      if (rand() < 0.3) fill = shrunk(fill, [Math.floor(rand() * fill.nRgs)])
+      const predicted = await index.diffCounts(fill)
+      const written = await index.put(fill)
+      expect(written).toEqual(predicted)
+      expect(state(db)).toEqual(await fresh(fill))
+      for (const k of Object.keys(totals) as (keyof FillWrites)[]) totals[k] += written[k]
+    }
+    // Every kind of row was written along the way.
+    expect(Object.values(totals).every(n => n > 0)).toBe(true)
   })
 })

@@ -57,7 +57,8 @@ def d1_batch(
     `batch` body); return each one's result rows. Raises on any error. The
     API doesn't document a REST batch as a transaction, so callers order
     statements to be safe if one runs without the rest (as
-    `pyrmts.row_group_index.fill_statements` does)."""
+    `pyrmts.row_group_index.fill_statements(..., transactional=False)`
+    does)."""
     results = _post_query(
         {'batch': [{'sql': sql, 'params': params} for sql, params in statements]},
         database_id=database_id, account_id=account_id, api_token=api_token, timeout=timeout,

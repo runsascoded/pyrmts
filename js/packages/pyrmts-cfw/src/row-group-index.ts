@@ -12,7 +12,10 @@
 // ranges (`CompactChunks`), `stats` its `{col: [min, max]}`.
 //
 // A fill is one `db.batch` (a transaction), so a files row exists only beside
-// all of its row groups; a reader needs no completeness check. A fill can be
+// all of its row groups; a reader needs no completeness check. It writes only
+// the rows that differ from what's indexed, so a refill of an unchanged file
+// writes nothing, and one that adds fences writes only them (see
+// ../../../../specs/done/d1-rg-index-diff-put.md). A fill can be
 // built where the footer is (`rowGroupFill`; pyrmts' Python writer builds the
 // same payload) and written with `put`. A lookup is one
 // statement for all of a segment's keys: the files rows, LEFT JOINed to the
@@ -98,6 +101,38 @@ function quoteIdent(name: string): string {
 // Schemas by fingerprint. A fingerprint is a hash of the schema JSON, so one
 // memo serves every index (and every scope) in the isolate.
 const SCHEMAS = new Map<string, IndexSchema>()
+
+/** Rows a fill wrote (`put`) or would write (`diffCounts`), per table. */
+export interface FillWrites {
+  files: number
+  schemas: number
+  rowGroups: number
+  fences: number
+}
+
+type FillTable = keyof FillWrites
+
+// A fill statement, the table it writes, and the `SELECT … AS n` of the rows
+// it would write, against the index before the fill. No statement's count
+// depends on an earlier one's writes: they touch disjoint rows.
+interface FillStep {
+  table: FillTable
+  sql: string
+  binds: unknown[]
+  count: { sql: string; binds: unknown[] }
+}
+
+function tally(steps: readonly FillStep[], counts: readonly number[]): FillWrites {
+  const out: FillWrites = { files: 0, schemas: 0, rowGroups: 0, fences: 0 }
+  steps.forEach((s, i) => { out[s.table] += counts[i]! })
+  return out
+}
+
+function rowsWritten(result: unknown): number {
+  const meta = (result as { meta?: { rows_written?: unknown; changes?: unknown } } | null)?.meta
+  const n = meta?.rows_written ?? meta?.changes
+  return typeof n === 'number' ? n : 0
+}
 
 interface LookupRow {
   key: string
@@ -346,48 +381,130 @@ export class D1RowGroupIndex implements RowGroupIndex {
 
   /** Write a fill built elsewhere (`rowGroupFill`, or pyrmts' Python writer),
    * e.g. one a writer sent through a proxy. `shouldFill` doesn't apply; the
-   * writer decided. Throws when `fill.fp` isn't the schema's fingerprint. */
-  async put(fill: RowGroupFill): Promise<void> {
+   * writer decided. Throws when `fill.fp` isn't the schema's fingerprint.
+   * Writes only the rows that differ from what's indexed (`fillStatements`),
+   * and returns how many it wrote, per table: each result's
+   * `meta.rows_written` (what D1 bills), else `meta.changes` (0 from a
+   * `D1Like` whose results carry neither). */
+  async put(fill: RowGroupFill): Promise<FillWrites> {
     const batch = this.db.batch?.bind(this.db)
     if (batch === undefined) throw new Error('D1RowGroupIndex.put: needs `db.batch` (a fill must be one transaction)')
     if (await fingerprint(fill.schema) !== fill.fp) {
       throw new Error(`D1RowGroupIndex.put: ${fill.key}: fp ${fill.fp} isn't the schema's fingerprint`)
     }
-    await batch(this.fillStatements(fill).map(({ sql, binds }) => this.db.prepare(sql).bind(...binds)))
+    const steps = this.fillSteps(fill)
+    const results = await batch(steps.map(({ sql, binds }) => this.db.prepare(sql).bind(...binds)))
+    return tally(steps, results.map(rowsWritten))
   }
 
-  /** A fill's statements, in order: the files row and row groups (and, with
-   * `fences`, the key's fences) deleted, the schema inserted if new, the row
-   * groups inserted (one statement per `fill.rowGroups` element), the fences
-   * inserted (one per `fill.fences` element), the files row inserted. Run as
-   * one batch (D1 runs a binding's batch as a transaction). Were they run one
-   * at a time, a reader would still never see a files row without all its
-   * row groups and fences: the files row goes first and comes back last. */
+  /** The rows `put(fill)` would write now, per table, without writing: each
+   * statement's predicates as a `SELECT count(*)`, e.g. to price a backfill
+   * before running it. Equals `put`'s counts where D1's `rows_written` is
+   * its `changes` (so for these tables, which have no secondary indexes). */
+  async diffCounts(fill: RowGroupFill): Promise<FillWrites> {
+    const steps = this.fillSteps(fill)
+    const counts = await Promise.all(steps.map(async ({ count }) => {
+      const { results } = await this.db.prepare(count.sql).bind(...count.binds).all<{ n: number }>()
+      return results[0]!.n
+    }))
+    return tally(steps, counts)
+  }
+
+  /** A fill's statements, to run as one batch (a transaction; `put` needs
+   * `db.batch`): the schema inserted if new; the row groups upserted (one
+   * statement per `fill.rowGroups` element), updating only those that
+   * differ, and any past `fill.nRgs` deleted; with `fences`, the key's
+   * fences of other etags, row groups past `nRgs` and columns `fill` doesn't
+   * fence deleted, then, per `fill.fences` element, those whose `lo`
+   * differs deleted and the missing inserted; the files row upserted when
+   * its etag, size, schema or row-group count differ (so `filled_at` is when
+   * the index first held this version of the file). Each leaves what's
+   * already as the fill has it alone: a replayed fill writes nothing. Run
+   * one at a time, a reader between them could see a files row over a
+   * partial fill. */
   fillStatements(fill: RowGroupFill): { sql: string; binds: unknown[] }[] {
-    const insert =
-      `INSERT INTO ${this.rowGroups} (scope, key, rg, row_start, num_rows, stats, chunks)\n` +
-      `SELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n` +
-      `  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\n` +
-      `FROM json_each(?3) j`
-    const fences = this.fences
-    const insertFences =
-      `INSERT INTO ${fences} (scope, key, etag, col, lo, rg)\n` +
-      `SELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\n` +
-      `FROM json_each(?4) j`
-    return [
-      { sql: `DELETE FROM ${this.files} WHERE scope = ?1 AND key = ?2`, binds: [this.scope, fill.key] },
-      { sql: `DELETE FROM ${this.rowGroups} WHERE scope = ?1 AND key = ?2`, binds: [this.scope, fill.key] },
-      ...(fences === null ? [] : [{ sql: `DELETE FROM ${fences} WHERE scope = ?1 AND key = ?2`, binds: [this.scope, fill.key] }]),
-      { sql: `INSERT OR IGNORE INTO ${this.schemas} (fp, schema) VALUES (?1, ?2)`, binds: [fill.fp, fill.schema] },
-      ...fill.rowGroups.map(json => ({ sql: insert, binds: [this.scope, fill.key, json] })),
-      ...(fences === null ? [] : (fill.fences ?? []).map(json => ({ sql: insertFences, binds: [this.scope, fill.key, fill.etag, json] }))),
+    return this.fillSteps(fill).map(({ sql, binds }) => ({ sql, binds }))
+  }
+
+  private fillSteps(fill: RowGroupFill): FillStep[] {
+    const { scope, files, schemas, rowGroups: rgs, fences } = this
+    const { key, etag, nRgs } = fill
+    const j = (i: number) => `json_extract(j.value, '$[${i}]')`
+    const rgCols = ['row_start', 'num_rows', 'stats', 'chunks']
+    const upsertRgs =
+      `INSERT INTO ${rgs} (scope, key, rg, row_start, num_rows, stats, chunks)\n` +
+      `SELECT ?1, ?2, ${j(0)}, ${j(1)}, ${j(2)}, ${j(3)}, ${j(4)}\n` +
+      `FROM json_each(?3) j WHERE true\n` +
+      `ON CONFLICT (scope, key, rg) DO UPDATE SET ${rgCols.map(c => `${c} = excluded.${c}`).join(', ')}\n` +
+      `WHERE ${rgCols.map(c => `${rgs}.${c} IS NOT excluded.${c}`).join(' OR ')}`
+    const changedRgs =
+      `SELECT count(*) AS n FROM json_each(?3) j\n` +
+      `LEFT JOIN ${rgs} r ON r.scope = ?1 AND r.key = ?2 AND r.rg = ${j(0)}\n` +
+      `WHERE r.rg IS NULL OR ${rgCols.map((c, i) => `r.${c} IS NOT ${j(i + 1)}`).join(' OR ')}`
+    const deleting = (table: FillTable, from: string, where: string, binds: unknown[]): FillStep => ({
+      table,
+      sql: `DELETE FROM ${from} WHERE ${where}`,
+      binds,
+      count: { sql: `SELECT count(*) AS n FROM ${from} WHERE ${where}`, binds },
+    })
+    const steps: FillStep[] = [
       {
-        sql:
-          `INSERT OR REPLACE INTO ${this.files} (scope, key, etag, size, schema_fp, n_rgs, filled_at)\n` +
-          `VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`,
-        binds: [this.scope, fill.key, fill.etag, fill.size, fill.fp, fill.nRgs, fill.filledAt],
+        table: 'schemas',
+        sql: `INSERT OR IGNORE INTO ${schemas} (fp, schema) VALUES (?1, ?2)`,
+        binds: [fill.fp, fill.schema],
+        count: { sql: `SELECT NOT EXISTS (SELECT 1 FROM ${schemas} WHERE fp = ?1) AS n`, binds: [fill.fp] },
       },
+      ...fill.rowGroups.map((json): FillStep => {
+        const binds = [scope, key, json]
+        return { table: 'rowGroups', sql: upsertRgs, binds, count: { sql: changedRgs, binds } }
+      }),
+      deleting('rowGroups', rgs, 'scope = ?1 AND key = ?2 AND rg >= ?3', [scope, key, nRgs]),
     ]
+    if (fences !== null) {
+      const chunks = fill.fences ?? []
+      const cols = [...new Set(chunks.flatMap(c => (JSON.parse(c) as [string][]).map(([col]) => col)))]
+      steps.push(deleting(
+        'fences', fences,
+        'scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))',
+        [scope, key, etag, nRgs, JSON.stringify(cols)],
+      ))
+      // A fence of the same column and row group whose `lo` differs (the
+      // fence definition changed): deleted, so the insert replaces it.
+      const stale =
+        `scope = ?1 AND key = ?2 AND etag = ?3\n` +
+        `AND (col, rg) IN (SELECT ${j(0)}, ${j(1)} FROM json_each(?4) j)\n` +
+        `AND (col, rg, lo) NOT IN (SELECT ${j(0)}, ${j(1)}, ${j(2)} FROM json_each(?4) j)`
+      const insertFences =
+        `INSERT OR IGNORE INTO ${fences} (scope, key, etag, col, lo, rg)\n` +
+        `SELECT ?1, ?2, ?3, ${j(0)}, ${j(2)}, ${j(1)}\n` +
+        `FROM json_each(?4) j`
+      const missingFences =
+        `SELECT count(*) AS n FROM json_each(?4) j WHERE NOT EXISTS (\n` +
+        `  SELECT 1 FROM ${fences} x WHERE x.scope = ?1 AND x.key = ?2 AND x.etag = ?3\n` +
+        `  AND x.col = ${j(0)} AND x.lo = ${j(2)} AND x.rg = ${j(1)})`
+      for (const json of chunks) {
+        const binds = [scope, key, etag, json]
+        steps.push(deleting('fences', fences, stale, binds))
+        steps.push({ table: 'fences', sql: insertFences, binds, count: { sql: missingFences, binds } })
+      }
+    }
+    const fileCols = ['etag', 'size', 'schema_fp', 'n_rgs']
+    steps.push({
+      table: 'files',
+      sql:
+        `INSERT INTO ${files} (scope, key, etag, size, schema_fp, n_rgs, filled_at)\n` +
+        `VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\n` +
+        `ON CONFLICT (scope, key) DO UPDATE SET ${[...fileCols, 'filled_at'].map(c => `${c} = excluded.${c}`).join(', ')}\n` +
+        `WHERE ${fileCols.map(c => `${files}.${c} IS NOT excluded.${c}`).join(' OR ')}`,
+      binds: [scope, key, etag, fill.size, fill.fp, nRgs, fill.filledAt],
+      count: {
+        sql:
+          `SELECT NOT EXISTS (SELECT 1 FROM ${files} WHERE scope = ?1 AND key = ?2\n` +
+          `  AND ${fileCols.map((c, i) => `${c} IS ?${i + 3}`).join(' AND ')}) AS n`,
+        binds: [scope, key, etag, fill.size, fill.fp, nRgs],
+      },
+    })
+    return steps
   }
 
   async drop(keys: readonly string[]): Promise<void> {

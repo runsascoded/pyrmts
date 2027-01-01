@@ -286,6 +286,16 @@ a `rowGroupIndex` block. The Python and TS fills are held to the same golden
 tables (`fixtures/row-group-index/golden.json`). See
 [`specs/done/write-time-row-group-index.md`](../../../specs/done/write-time-row-group-index.md).
 
+A fill writes only the rows that differ from what's indexed: refilling an
+unchanged file writes nothing, a refill that adds fences writes only the
+fences, and one with other `statsCols` rewrites only the row groups (and
+deletes the dropped columns' fences). `put` returns the rows it wrote, per
+table; `diffCounts(fill)` counts them without writing, e.g. to price a
+backfill. Python's `D1RowGroupIndexSink` sends the same statements through
+D1's REST API, whose batches aren't documented as transactions, so it also
+deletes the files row first and writes it back last (2 rows per fill). See
+[`specs/done/d1-rg-index-diff-put.md`](../../../specs/done/d1-rg-index-diff-put.md).
+
 #### Sorted shards: seek row groups instead of scanning them
 
 A lookup reads every row group row of the shards it covers, and D1 bills

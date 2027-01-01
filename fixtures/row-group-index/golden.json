@@ -28,27 +28,6 @@
       },
       "statements": [
         {
-          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
           "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
           "binds": [
             "08c753a1b779f131",
@@ -56,7 +35,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -64,7 +43,25 @@
           ]
         },
         {
-          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2 AND rg >= ?3",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            3
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            3,
+            "[]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\nON CONFLICT (scope, key) DO UPDATE SET etag = excluded.etag, size = excluded.size, schema_fp = excluded.schema_fp, n_rgs = excluded.n_rgs, filled_at = excluded.filled_at\nWHERE \"pyramid_rg_files\".etag IS NOT excluded.etag OR \"pyramid_rg_files\".size IS NOT excluded.size OR \"pyramid_rg_files\".schema_fp IS NOT excluded.schema_fp OR \"pyramid_rg_files\".n_rgs IS NOT excluded.n_rgs",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -101,27 +98,6 @@
       },
       "statements": [
         {
-          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
           "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
           "binds": [
             "08c753a1b779f131",
@@ -129,7 +105,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -137,7 +113,25 @@
           ]
         },
         {
-          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2 AND rg >= ?3",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            3
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            3,
+            "[]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\nON CONFLICT (scope, key) DO UPDATE SET etag = excluded.etag, size = excluded.size, schema_fp = excluded.schema_fp, n_rgs = excluded.n_rgs, filled_at = excluded.filled_at\nWHERE \"pyramid_rg_files\".etag IS NOT excluded.etag OR \"pyramid_rg_files\".size IS NOT excluded.size OR \"pyramid_rg_files\".schema_fp IS NOT excluded.schema_fp OR \"pyramid_rg_files\".n_rgs IS NOT excluded.n_rgs",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -172,27 +166,6 @@
       },
       "statements": [
         {
-          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
           "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
           "binds": [
             "08c753a1b779f131",
@@ -200,7 +173,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -208,7 +181,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -216,7 +189,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -224,7 +197,25 @@
           ]
         },
         {
-          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2 AND rg >= ?3",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            3
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            3,
+            "[]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\nON CONFLICT (scope, key) DO UPDATE SET etag = excluded.etag, size = excluded.size, schema_fp = excluded.schema_fp, n_rgs = excluded.n_rgs, filled_at = excluded.filled_at\nWHERE \"pyramid_rg_files\".etag IS NOT excluded.etag OR \"pyramid_rg_files\".size IS NOT excluded.size OR \"pyramid_rg_files\".schema_fp IS NOT excluded.schema_fp OR \"pyramid_rg_files\".n_rgs IS NOT excluded.n_rgs",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -258,27 +249,6 @@
       },
       "statements": [
         {
-          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
           "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
           "binds": [
             "08c753a1b779f131",
@@ -286,7 +256,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -294,7 +264,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -302,7 +272,25 @@
           ]
         },
         {
-          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2 AND rg >= ?3",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            3
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            3,
+            "[]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\nON CONFLICT (scope, key) DO UPDATE SET etag = excluded.etag, size = excluded.size, schema_fp = excluded.schema_fp, n_rgs = excluded.n_rgs, filled_at = excluded.filled_at\nWHERE \"pyramid_rg_files\".etag IS NOT excluded.etag OR \"pyramid_rg_files\".size IS NOT excluded.size OR \"pyramid_rg_files\".schema_fp IS NOT excluded.schema_fp OR \"pyramid_rg_files\".n_rgs IS NOT excluded.n_rgs",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -336,27 +324,6 @@
       },
       "statements": [
         {
-          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
           "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
           "binds": [
             "d68162dd61746e67",
@@ -364,7 +331,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -372,7 +339,25 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2 AND rg >= ?3",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            10
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            10,
+            "[\"cell\",\"n\",\"eq\"]"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND etag = ?3\nAND (col, rg) IN (SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]') FROM json_each(?4) j)\nAND (col, rg, lo) NOT IN (SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]') FROM json_each(?4) j)",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -381,7 +366,16 @@
           ]
         },
         {
-          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18],[\"eq\",0,\"x\"],[\"eq\",1,\"x\"],[\"eq\",2,\"x\"],[\"eq\",3,\"x\"],[\"eq\",4,\"x\"],[\"eq\",5,\"x\"],[\"eq\",6,\"x\"],[\"eq\",7,\"x\"],[\"eq\",8,\"x\"],[\"eq\",9,\"x\"]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\nON CONFLICT (scope, key) DO UPDATE SET etag = excluded.etag, size = excluded.size, schema_fp = excluded.schema_fp, n_rgs = excluded.n_rgs, filled_at = excluded.filled_at\nWHERE \"pyramid_rg_files\".etag IS NOT excluded.etag OR \"pyramid_rg_files\".size IS NOT excluded.size OR \"pyramid_rg_files\".schema_fp IS NOT excluded.schema_fp OR \"pyramid_rg_files\".n_rgs IS NOT excluded.n_rgs",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -420,27 +414,6 @@
       },
       "statements": [
         {
-          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
           "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
           "binds": [
             "d68162dd61746e67",
@@ -448,7 +421,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -456,7 +429,25 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2 AND rg >= ?3",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            10
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            10,
+            "[\"cell\",\"n\"]"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND etag = ?3\nAND (col, rg) IN (SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]') FROM json_each(?4) j)\nAND (col, rg, lo) NOT IN (SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]') FROM json_each(?4) j)",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -465,7 +456,16 @@
           ]
         },
         {
-          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\nON CONFLICT (scope, key) DO UPDATE SET etag = excluded.etag, size = excluded.size, schema_fp = excluded.schema_fp, n_rgs = excluded.n_rgs, filled_at = excluded.filled_at\nWHERE \"pyramid_rg_files\".etag IS NOT excluded.etag OR \"pyramid_rg_files\".size IS NOT excluded.size OR \"pyramid_rg_files\".schema_fp IS NOT excluded.schema_fp OR \"pyramid_rg_files\".n_rgs IS NOT excluded.n_rgs",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -506,27 +506,6 @@
       },
       "statements": [
         {
-          "sql": "DELETE FROM \"pyramid_rg_files\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
-          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2",
-          "binds": [
-            "sc",
-            "avail/1d/256d/2026-01-01.parquet"
-          ]
-        },
-        {
           "sql": "INSERT OR IGNORE INTO \"pyramid_rg_schemas\" (fp, schema) VALUES (?1, ?2)",
           "binds": [
             "d68162dd61746e67",
@@ -534,7 +513,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -542,7 +521,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -550,7 +529,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -558,7 +537,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -566,7 +545,7 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'),\n  json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j",
+          "sql": "INSERT INTO \"pyramid_row_groups\" (scope, key, rg, row_start, num_rows, stats, chunks)\nSELECT ?1, ?2, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[3]'), json_extract(j.value, '$[4]')\nFROM json_each(?3) j WHERE true\nON CONFLICT (scope, key, rg) DO UPDATE SET row_start = excluded.row_start, num_rows = excluded.num_rows, stats = excluded.stats, chunks = excluded.chunks\nWHERE \"pyramid_row_groups\".row_start IS NOT excluded.row_start OR \"pyramid_row_groups\".num_rows IS NOT excluded.num_rows OR \"pyramid_row_groups\".stats IS NOT excluded.stats OR \"pyramid_row_groups\".chunks IS NOT excluded.chunks",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -574,7 +553,25 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "sql": "DELETE FROM \"pyramid_row_groups\" WHERE scope = ?1 AND key = ?2 AND rg >= ?3",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            10
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND (etag IS NOT ?3 OR rg >= ?4 OR col NOT IN (SELECT value FROM json_each(?5)))",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            10,
+            "[\"cell\",\"n\",\"eq\"]"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND etag = ?3\nAND (col, rg) IN (SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]') FROM json_each(?4) j)\nAND (col, rg, lo) NOT IN (SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]') FROM json_each(?4) j)",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -583,7 +580,16 @@
           ]
         },
         {
-          "sql": "INSERT INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            "[[\"cell\",0,\"89c24\"],[\"cell\",1,\"89c25\"],[\"cell\",2,\"c\"],[\"cell\",3,\"g\"],[\"cell\",4,\"k\"],[\"cell\",5,\"o\"],[\"cell\",6,\"s:3617.07\"],[\"cell\",7,\"é\"],[\"cell\",8,\"￿\"],[\"cell\",9,\"😀\"],[\"n\",0,0],[\"n\",1,2],[\"n\",2,4],[\"n\",3,6],[\"n\",4,8],[\"n\",5,10],[\"n\",6,12],[\"n\",7,14],[\"n\",8,16],[\"n\",9,18],[\"eq\",0,\"x\"],[\"eq\",1,\"x\"]]"
+          ]
+        },
+        {
+          "sql": "DELETE FROM \"pyramid_rg_fences\" WHERE scope = ?1 AND key = ?2 AND etag = ?3\nAND (col, rg) IN (SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]') FROM json_each(?4) j)\nAND (col, rg, lo) NOT IN (SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]') FROM json_each(?4) j)",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",
@@ -592,7 +598,16 @@
           ]
         },
         {
-          "sql": "INSERT OR REPLACE INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+          "sql": "INSERT OR IGNORE INTO \"pyramid_rg_fences\" (scope, key, etag, col, lo, rg)\nSELECT ?1, ?2, ?3, json_extract(j.value, '$[0]'), json_extract(j.value, '$[2]'), json_extract(j.value, '$[1]')\nFROM json_each(?4) j",
+          "binds": [
+            "sc",
+            "avail/1d/256d/2026-01-01.parquet",
+            "0123456789abcdef0123456789abcdef",
+            "[[\"eq\",2,\"x\"],[\"eq\",3,\"x\"],[\"eq\",4,\"x\"],[\"eq\",5,\"x\"],[\"eq\",6,\"x\"],[\"eq\",7,\"x\"],[\"eq\",8,\"x\"],[\"eq\",9,\"x\"]]"
+          ]
+        },
+        {
+          "sql": "INSERT INTO \"pyramid_rg_files\" (scope, key, etag, size, schema_fp, n_rgs, filled_at)\nVALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\nON CONFLICT (scope, key) DO UPDATE SET etag = excluded.etag, size = excluded.size, schema_fp = excluded.schema_fp, n_rgs = excluded.n_rgs, filled_at = excluded.filled_at\nWHERE \"pyramid_rg_files\".etag IS NOT excluded.etag OR \"pyramid_rg_files\".size IS NOT excluded.size OR \"pyramid_rg_files\".schema_fp IS NOT excluded.schema_fp OR \"pyramid_rg_files\".n_rgs IS NOT excluded.n_rgs",
           "binds": [
             "sc",
             "avail/1d/256d/2026-01-01.parquet",

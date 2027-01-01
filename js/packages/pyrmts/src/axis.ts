@@ -24,7 +24,7 @@ export function parseDuration(s: Duration | string): ParsedTimeSpan {
 
 // Whether `s` parses as a Duration (`5min`, `1d`, `1mo`, …); shard strings
 // that aren't time spans (`1run`) don't. Twin of Python `is_duration`.
-export function isDuration(s: string): boolean {
+export function isDuration(s: string): s is Duration {
   return SPAN_RE.test(s)
 }
 

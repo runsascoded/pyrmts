@@ -44,16 +44,17 @@ Used by [ctbk](https://github.com/hudcostreets/ctbk.dev) (geo query planning and
 
 ## Consume from npm dist branch
 
-`pyrmts`, `pyrmts-cfw`, `pyrmts-geo`, and `pyrmts-react` publish to the `dist` branch via a [GHA workflow](./.github/workflows/build-dist.yml) on every push to `main`. Add to your `package.json`:
+`pyrmts`, `pyrmts-cfw`, `pyrmts-geo`, and `pyrmts-react` publish to the `dist` branch via a [GHA workflow](./.github/workflows/build-dist.yml) on every push to `main`. Add the ones you use to your `package.json`, all pinned to the same dist-branch commit SHA:
 
 ```json
 {
   "dependencies": {
-    "pyrmts": "github:runsascoded/pyrmts#dist&path:/js/packages/pyrmts",
-    "pyrmts-cfw": "github:runsascoded/pyrmts#dist&path:/js/packages/pyrmts-cfw",
-    "pyrmts-geo": "github:runsascoded/pyrmts#dist&path:/js/packages/pyrmts-geo"
+    "pyrmts": "github:runsascoded/pyrmts#<sha>&path:/js/packages/pyrmts",
+    "pyrmts-cfw": "github:runsascoded/pyrmts#<sha>&path:/js/packages/pyrmts-cfw",
+    "pyrmts-geo": "github:runsascoded/pyrmts#<sha>&path:/js/packages/pyrmts-geo",
+    "pyrmts-react": "github:runsascoded/pyrmts#<sha>&path:/js/packages/pyrmts-react"
   }
 }
 ```
 
-Pin to a specific SHA by replacing `dist` with the dist-branch commit SHA.
+`pyrmts-cfw`, `pyrmts-geo` and `pyrmts-react` take `pyrmts` as a peer dependency, so list `pyrmts` too: they use your copy, and there's only one.

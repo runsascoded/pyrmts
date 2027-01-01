@@ -10,8 +10,9 @@ import {
   shift,
   useFloating,
 } from '@floating-ui/react'
-import { useState } from 'react'
-import type { PyramidTierCoverStatus } from 'pyrmts'
+import { useState, type ReactNode } from 'react'
+import { binsInRange, isDuration, type PyramidTierCoverStatus } from 'pyrmts'
+import { fmtInstant, fmtSpan } from './fmt.js'
 
 const MS_PER_DAY = 86_400_000
 
@@ -44,8 +45,10 @@ export function spotlightClass(highlight: RungKey | null | undefined, tier: stri
   return highlight.tier === tier && highlight.shardDur === shardDur ? ' tt-hl' : ' tt-faded'
 }
 
-export interface CoverTimelineProps {
-  tiers: PyramidTierCoverStatus[]
+/** `T` is the tier shape the consumer passes in, so segment fields it adds
+ *  (e.g. an R2 `bytes` size from its own snapshot) reach `tipExtra` typed. */
+export interface CoverTimelineProps<T extends PyramidTierCoverStatus = PyramidTierCoverStatus> {
+  tiers: T[]
   genesis: number    // ms — left edge (pre-padded; see `coverageWindow`)
   now: number        // ms — right edge + "now" marker
   extraTips?: ExtraTip[]
@@ -59,21 +62,81 @@ export interface CoverTimelineProps {
    *  segments stay lit while every other segment fades back. `null` = no
    *  spotlight (the default, unchanged rendering). */
   highlight?: RungKey | null
+  /** Extra tooltip rows for a cover slot, under the default rows (status,
+   *  span, bin count, build time) and above its key. Called during render,
+   *  so it mustn't call hooks itself: for lazy data (e.g. row counts from
+   *  the parquet footer), return an element whose component does —
+   *  `(seg, tier) => <ShardStats seg={seg} tier={tier} />`. Not called for
+   *  `extraTips`. */
+  tipExtra?: (seg: T['segments'][number], tier: T) => ReactNode
 }
 
-/** Hovered-segment payload for the (single, shared) floating tooltip. */
-interface TipState {
+/** Hovered-slot payload for the (single, shared) floating tooltip. */
+export interface CoverTipState<T extends PyramidTierCoverStatus = PyramidTierCoverStatus> {
   tier: string
   shardDur: string
   status: string
   start?: string
   end?: string
+  bins?: { count: number; bin: string }
   key?: string | undefined
   buildableAt?: string | undefined
   uploaded?: number
+  /** The hovered cover slot itself (absent for `extraTips`), for `tipExtra`. */
+  cover?: { seg: T['segments'][number]; tier: T }
 }
 
-const fmtDay = (iso: string) => iso.slice(0, 10)
+/** Tooltip payload for one cover slot. */
+export function coverTipState<T extends PyramidTierCoverStatus>(tier: T, seg: T['segments'][number]): CoverTipState<T> {
+  const bins = isDuration(tier.bin)
+    ? { count: binsInRange(new Date(seg.start), new Date(seg.end), tier.bin), bin: tier.bin }
+    : undefined
+  return {
+    tier: tier.tier,
+    shardDur: seg.shardDur,
+    status: seg.status,
+    start: seg.start,
+    end: seg.end,
+    ...(bins !== undefined ? { bins } : {}),
+    key: seg.key,
+    buildableAt: seg.buildableAt,
+    cover: { seg, tier },
+  }
+}
+
+/** The tooltip's body. */
+export function CoverTip<T extends PyramidTierCoverStatus>({ tip, clickable, tipExtra }: {
+  tip: CoverTipState<T>
+  clickable: boolean
+  tipExtra?: CoverTimelineProps<T>['tipExtra'] | undefined
+}) {
+  return (
+    <>
+      <div className="tt-tooltip-title">
+        {tip.tier} · {tip.shardDur} · <span className={`tt-status-${tip.status.replace(/\s/g, '-')}`}>{tip.status}</span>
+      </div>
+      {tip.start !== undefined && tip.end !== undefined && (
+        <div>{fmtSpan(tip.start, tip.end)}</div>
+      )}
+      {tip.bins !== undefined && (
+        <div>{tip.bins.count.toLocaleString('en-US')} × {tip.bins.bin} bins</div>
+      )}
+      {tip.uploaded !== undefined && (
+        <div>uploaded {fmtInstant(tip.uploaded)} UTC</div>
+      )}
+      {tip.buildableAt !== undefined && (
+        <div>buildable at {fmtInstant(tip.buildableAt)} UTC</div>
+      )}
+      {tip.cover !== undefined && tipExtra?.(tip.cover.seg, tip.cover.tier)}
+      {tip.key !== undefined && (
+        <>
+          <div className="tt-tooltip-key">{tip.key}</div>
+          {clickable && <div className="tt-tooltip-hint">click to browse</div>}
+        </>
+      )}
+    </>
+  )
+}
 
 /** First-of-month gridline instants covering `[genesis, now]`, starting at
  *  the first-of-month at-or-before `genesis` (the leading line may fall
@@ -128,15 +191,15 @@ export function coverageWindow(genesisTs: number, now: number): { genesis: numbe
  * `--pyrmts-present`, `--pyrmts-pending`, `--pyrmts-missing`,
  * `--pyrmts-tip` — override to retheme).
  */
-export function CoverTimeline({ tiers, genesis, now, extraTips, hrefFor, onShardClick, highlight = null }: CoverTimelineProps) {
-  const [tip, setTip] = useState<TipState | null>(null)
+export function CoverTimeline<T extends PyramidTierCoverStatus>({ tiers, genesis, now, extraTips, hrefFor, onShardClick, highlight = null, tipExtra }: CoverTimelineProps<T>) {
+  const [tip, setTip] = useState<CoverTipState<T> | null>(null)
   const { refs, floatingStyles } = useFloating({
     open: tip !== null,
     placement: 'top',
     middleware: [offset(6), flip(), shift({ padding: 8 })],
     whileElementsMounted: autoUpdate,
   })
-  const hoverProps = (state: TipState) => ({
+  const hoverProps = (state: CoverTipState<T>) => ({
     onPointerEnter: (e: React.PointerEvent<SVGRectElement>) => {
       refs.setReference(e.currentTarget)
       setTip(state)
@@ -225,15 +288,7 @@ export function CoverTimeline({ tiers, genesis, now, extraTips, hrefFor, onShard
                     width={w}
                     height={rowH}
                     className={segClass(s.status, s.key, t.tier, s.shardDur)}
-                    {...hoverProps({
-                      tier: t.tier,
-                      shardDur: s.shardDur,
-                      status: s.status,
-                      start: s.start,
-                      end: s.end,
-                      key: s.key,
-                      buildableAt: s.buildableAt,
-                    })}
+                    {...hoverProps(coverTipState(t, s))}
                     {...clickProps(s.key)}
                   />
                 )
@@ -286,24 +341,7 @@ export function CoverTimeline({ tiers, genesis, now, extraTips, hrefFor, onShard
       {tip !== null && (
         <FloatingPortal>
           <div ref={refs.setFloating} style={floatingStyles} className="tt-tooltip">
-            <div className="tt-tooltip-title">
-              {tip.tier} · {tip.shardDur} · <span className={`tt-status-${tip.status.replace(/\s/g, '-')}`}>{tip.status}</span>
-            </div>
-            {tip.start !== undefined && tip.end !== undefined && (
-              <div>{fmtDay(tip.start)} → {fmtDay(tip.end)}</div>
-            )}
-            {tip.uploaded !== undefined && (
-              <div>uploaded {new Date(tip.uploaded).toISOString().slice(0, 19)}Z</div>
-            )}
-            {tip.buildableAt !== undefined && (
-              <div>buildable at {tip.buildableAt.slice(0, 16)}Z</div>
-            )}
-            {tip.key !== undefined && (
-              <>
-                <div className="tt-tooltip-key">{tip.key}</div>
-                {clickable && <div className="tt-tooltip-hint">click to browse</div>}
-              </>
-            )}
+            <CoverTip tip={tip} clickable={clickable} tipExtra={tipExtra} />
           </div>
         </FloatingPortal>
       )}

@@ -3,6 +3,7 @@
 // `kbd.ts` wraps it in the `useOmnibarEndpoint` hook.
 
 import type { PyramidCoverStatus } from 'pyrmts'
+import { fmtInstants } from './fmt.js'
 
 /** One searchable shard entry. Superset of use-kbd's `OmnibarLinkEntry`
  *  (declared structurally so this module doesn't import `use-kbd`):
@@ -28,7 +29,8 @@ export interface ShardSearchOptions {
 }
 
 /** Entries for every present min-cover slot with a registered key:
- *  `label` = `<pyramid> · <tier>/<rung> · <start day>`, `description` =
+ *  `label` = `<pyramid> · <tier>/<rung> · <start>` (the start day, plus
+ *  its time for sub-day slots; see `fmtInstants`), `description` =
  *  full key, searchable by any of those parts (see `filterShardEntries`). */
 export function shardSearchEntries(
   covers: PyramidCoverStatus[],
@@ -41,7 +43,7 @@ export function shardSearchEntries(
     for (const t of cover.tiers) {
       for (const s of t.segments) {
         if (s.key === undefined) continue
-        const label = `${name} · ${t.tier}/${s.shardDur} · ${s.start.slice(0, 10)}`
+        const label = `${name} · ${t.tier}/${s.shardDur} · ${fmtInstants(s.start, s.end)[0]}`
         out.push({
           id: `shard:${s.key}`,
           label,

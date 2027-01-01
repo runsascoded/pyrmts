@@ -35,15 +35,25 @@ jobs:
       - name: Stage dist tree
         id: stage
         working-directory: js
-        env:
-          REPO: ${{ github.repository }}
-          DIST_BRANCH: dist
         run: |
           set -euo pipefail
           STAGE="$RUNNER_TEMP/dist-stage"
           rm -rf "$STAGE" && mkdir -p "$STAGE"
 
           PKGS=(pyrmts pyrmts-cfw pyrmts-geo pyrmts-react)
+
+          # Cross-package deps must be peers (`"pyrmts": "*"`, plus a
+          # `workspace:*` devDependency to build here): a consumer pins every
+          # package at one dist SHA, and its own `pyrmts` satisfies them. A
+          # regular dependency would need a ref written here, and a ref to the
+          # `dist` branch floats, so consumers got a second, unpinned copy.
+          for pkg in "${PKGS[@]}"; do
+            ws=$(jq -r '.dependencies // {} | to_entries[] | select(.value | startswith("workspace:")) | .key' "packages/$pkg/package.json")
+            if [ -n "$ws" ]; then
+              echo "::error::$pkg: make workspace dependencies peerDependencies: $ws"
+              exit 1
+            fi
+          done
 
           # Pack each package via `pnpm pack` (resolves workspace:* to literal
           # versions in the tarball's package.json) and extract under
@@ -57,23 +67,6 @@ jobs:
             mkdir -p "$extract"
             tar -xzf "$tgz" -C "$extract" --strip-components=1
             rm -rf "$pack_tmp"
-          done
-
-          # Rewrite cross-package workspace deps back to GH `&path:` subdir
-          # refs (pnpm pack rewrote them to literal `"0.0.0"`, which wouldn't
-          # resolve at consumer install time since these packages aren't on
-          # npm). The ref points at the `dist` branch by name — consumer
-          # lockfiles pin the resolved SHA, so the only race window is on
-          # initial install.
-          for pkg in "${PKGS[@]}"; do
-            src_pkg_json="packages/$pkg/package.json"
-            ext_pkg_json="$STAGE/js/packages/$pkg/package.json"
-            workspace_deps=$(jq -r '.dependencies // {} | to_entries[] | select(.value == "workspace:*") | .key' "$src_pkg_json")
-            for dep in $workspace_deps; do
-              ref="https://github.com/$REPO#$DIST_BRANCH&path:/js/packages/$dep"
-              jq --arg dep "$dep" --arg ref "$ref" '.dependencies[$dep] = $ref' "$ext_pkg_json" > "$ext_pkg_json.tmp"
-              mv "$ext_pkg_json.tmp" "$ext_pkg_json"
-            done
           done
 
           echo "stage=$STAGE" >> "$GITHUB_OUTPUT"

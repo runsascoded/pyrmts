@@ -61,3 +61,15 @@ Stays in `specs/` until awair (step 2) and ctbk (step 3) adopt.
 
 - `main`: `b518d855db435e862f227458fae56d37a18c3328`
 - `dist`: `a4aa2d2` — now packs 4 packages; `pyrmts-react` at `https://github.com/runsascoded/pyrmts#a4aa2d2&path:/js/packages/pyrmts-react`
+
+## ctbk's adoption asks (2027-01-01)
+
+awair adopted (step 2; its `www` pins `pyrmts` and `pyrmts-react` at `e75c857`). ctbk held its swap until `<CoverTimeline>` could show what its own `ShardTip` does. All three asks landed with this section:
+
+1. **`tipExtra?: (seg, tier) => ReactNode`**: extra tooltip rows for a cover slot, under the default rows and above its key; not called for `extraTips`. `CoverTimeline` is generic over the tier shape, so fields a consumer adds to segments (ctbk's R2 `bytes`) reach `tipExtra` typed. It's called during render, so hooks (ctbk's lazy footer read for row and row-group counts) go in a component the callback returns. The default rows also gained an exact bin count (`binsInRange`, calendar units included), which ctbk computed itself.
+2. **Sub-day precision**: spans, `buildableAt`, `uploaded` and omnibar labels print at the coarsest precision that shows every instant exactly (`fmtInstants` / `fmtSpan`). Whole-day slots still read `2026-07-01 → 2026-08-01`; dust slots read `2027-01-01 00:00 → 2027-01-01 01:00 UTC` instead of `2027-01-01 → 2027-01-01`. A label's start uses its slot's precision, so a 1h slot at midnight reads `00:00` like its neighbors.
+3. **`pyrmts` is a peer dependency** of `pyrmts-react`, `pyrmts-cfw` and `pyrmts-geo`, plus a `workspace:*` devDependency to build here. `build-dist.yml` used to rewrite the regular dependency to `#dist`, a floating ref, so a consumer pinning both got a second copy at whatever dist was current when it installed: ctbk's `www` lockfile has `pyrmts@55825c1` beside `pyrmts@01cb973` (via `pyrmts-geo`), each with a different hyparquet. The workflow now fails if a package gains a `workspace:` regular dependency. Consumers list `pyrmts` themselves, at the same SHA; every known one already does. Checked by packing the three packages into a scratch consumer: one `pyrmts`, linked from both dependents.
+
+Tests: `CoverTip` (the tooltip body, now its own component) rendered with `react-dom/server` and compared as exact markup; `coverTipState` bin counts; the formatters; dust labels in `shardSearchEntries`. Ten mutations (extra rows after the key, or called for `extraTips`, or dropped; day-only, seconds-only and per-instant precision; no `UTC`; labels from the start alone; no bins row; bins for non-Duration bins) are all caught. A scratch `.tsx` checked the generic inference: `seg.bytes` types when `tiers` carries it and is an error when it doesn't.
+
+Stays in `specs/` until ctbk adopts (step 3).

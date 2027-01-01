@@ -38,10 +38,6 @@ importers:
         version: 19.2.6
 
   packages/pyrmts-cfw:
-    dependencies:
-      pyrmts:
-        specifier: workspace:*
-        version: link:../pyrmts
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.20260524.1
@@ -49,12 +45,12 @@ importers:
       hyparquet-writer:
         specifier: ^0.15.2
         version: 0.15.2
-
-  packages/pyrmts-geo:
-    dependencies:
       pyrmts:
         specifier: workspace:*
         version: link:../pyrmts
+
+  packages/pyrmts-geo:
+    dependencies:
       s2js:
         specifier: ^1.44.0
         version: 1.44.0
@@ -68,28 +64,36 @@ importers:
       hyparquet-writer:
         specifier: ^0.15.2
         version: 0.15.2
+      pyrmts:
+        specifier: workspace:*
+        version: link:../pyrmts
       react:
         specifier: ^19.2.6
         version: 19.2.6
 
   packages/pyrmts-react:
-    dependencies:
-      pyrmts:
-        specifier: workspace:*
-        version: link:../pyrmts
     devDependencies:
       '@floating-ui/react':
         specifier: ^0.27.13
-        version: 0.27.20(react-dom@19.2.8(react@19.2.6))(react@19.2.6)
+        version: 0.27.20(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       '@types/react':
         specifier: ^19.2.15
         version: 19.2.15
+      '@types/react-dom':
+        specifier: ^19.2.7
+        version: 19.2.7(@types/react@19.2.15)
+      pyrmts:
+        specifier: workspace:*
+        version: link:../pyrmts
       react:
         specifier: ^19.2.6
         version: 19.2.6
+      react-dom:
+        specifier: ^19.2.6
+        version: 19.2.6(react@19.2.6)
       use-kbd:
         specifier: ^0.12.0
-        version: 0.12.0(react-dom@19.2.8(react@19.2.6))(react@19.2.6)
+        version: 0.12.0(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
 
 packages:
 
@@ -392,6 +396,11 @@ packages:
   '@types/node@22.19.19':
     resolution: {integrity: sha512-dyh/xO2Fh5bYrfWaaqGrRQQGkNdmYw6AmaAUvYeUMNTWQtvb796ikLdmTchRmOlOiIJ1TDXfWgVx1QkUlQ6Hew==}
 
+  '@types/react-dom@19.2.7':
+    resolution: {integrity: sha512-I8bPpDLcHBv1qiIiXDCy71Rt8eQDKJP0sMSWJphDdAcdqiJ1sGpZamavoEIRZmYzjia9LuEb2HlYdDpmoENpvQ==}
+    peerDependencies:
+      '@types/react': ^19.2.0
+
   '@types/react@19.2.15':
     resolution: {integrity: sha512-eRwcGNHve+E8qtEQSSRl6urh+rFop4v8gm6O8rGv25CodbvFdLjA1vVQ1KkiFE0w0UPOnb8tDiFKL5lp0rtY5Q==}
 
@@ -521,10 +530,10 @@ packages:
     resolution: {integrity: sha512-FfR8sjd4em2T6fb3I2MwAJU7HWVMr9zba+enmQeeWFfCbm+UOC/0X4DS8XtpUTMwWMGbjKYP7xjfNekzyGmB3A==}
     engines: {node: ^10 || ^12 || >=14}
 
-  react-dom@19.2.8:
-    resolution: {integrity: sha512-rVprimfGBG3DR+Tq0IQG2DT5PxKth1WIGDmj5yPmlzr4YBe7uyE+Du4oVqTDXZSHGGGXRtTJEGSSePyQCMBglQ==}
+  react-dom@19.2.6:
+    resolution: {integrity: sha512-0prMI+hvBbPjsWnxDLxlCGyM8PN6UuWjEUCYmZhO67xIV9Xasa/r/vDnq+Xyq4Lo27g8QSbO5YzARu0D1Sps3g==}
     peerDependencies:
-      react: ^19.2.8
+      react: ^19.2.6
 
   react@19.2.6:
     resolution: {integrity: sha512-sfWGGfavi0xr8Pg0sVsyHMAOziVYKgPLNrS7ig+ivMNb3wbCBw3KxtflsGBAwD3gYQlE/AEZsTLgToRrSCjb0Q==}
@@ -742,18 +751,18 @@ snapshots:
       '@floating-ui/core': 1.8.0
       '@floating-ui/utils': 0.2.12
 
-  '@floating-ui/react-dom@2.1.9(react-dom@19.2.8(react@19.2.6))(react@19.2.6)':
+  '@floating-ui/react-dom@2.1.9(react-dom@19.2.6(react@19.2.6))(react@19.2.6)':
     dependencies:
       '@floating-ui/dom': 1.8.0
       react: 19.2.6
-      react-dom: 19.2.8(react@19.2.6)
+      react-dom: 19.2.6(react@19.2.6)
 
-  '@floating-ui/react@0.27.20(react-dom@19.2.8(react@19.2.6))(react@19.2.6)':
+  '@floating-ui/react@0.27.20(react-dom@19.2.6(react@19.2.6))(react@19.2.6)':
     dependencies:
-      '@floating-ui/react-dom': 2.1.9(react-dom@19.2.8(react@19.2.6))(react@19.2.6)
+      '@floating-ui/react-dom': 2.1.9(react-dom@19.2.6(react@19.2.6))(react@19.2.6)
       '@floating-ui/utils': 0.2.12
       react: 19.2.6
-      react-dom: 19.2.8(react@19.2.6)
+      react-dom: 19.2.6(react@19.2.6)
       tabbable: 6.5.0
 
   '@floating-ui/utils@0.2.12': {}
@@ -842,6 +851,10 @@ snapshots:
   '@types/node@22.19.19':
     dependencies:
       undici-types: 6.21.0
+
+  '@types/react-dom@19.2.7(@types/react@19.2.15)':
+    dependencies:
+      '@types/react': 19.2.15
 
   '@types/react@19.2.15':
     dependencies:
@@ -980,7 +993,7 @@ snapshots:
       picocolors: 1.1.1
       source-map-js: 1.2.1
 
-  react-dom@19.2.8(react@19.2.6):
+  react-dom@19.2.6(react@19.2.6):
     dependencies:
       react: 19.2.6
       scheduler: 0.27.0
@@ -1048,11 +1061,11 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  use-kbd@0.12.0(react-dom@19.2.8(react@19.2.6))(react@19.2.6):
+  use-kbd@0.12.0(react-dom@19.2.6(react@19.2.6))(react@19.2.6):
     dependencies:
       debug: 4.4.3
       react: 19.2.6
-      react-dom: 19.2.8(react@19.2.6)
+      react-dom: 19.2.6(react@19.2.6)
     transitivePeerDependencies:
       - supports-color
 

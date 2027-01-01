@@ -92,6 +92,19 @@ describe('shardSearchEntries', () => {
     ])
   })
 
+  test('sub-day slots get their start time, so dust labels stay distinct', () => {
+    const cover = makeCover('avail', [
+      makeTier('15min', [
+        { start: '2027-01-01T00:00:00.000Z', end: '2027-01-01T01:00:00.000Z', shardDur: '1h', status: 'present', key: 'avail/15min/1h/2027-01-01T00.parquet' },
+        { start: '2027-01-01T01:00:00.000Z', end: '2027-01-01T02:00:00.000Z', shardDur: '1h', status: 'present', key: 'avail/15min/1h/2027-01-01T01.parquet' },
+      ]),
+    ])
+    expect(shardSearchEntries([cover], { hrefFor }).map(e => e.label)).toEqual([
+      'avail · 15min/1h · 2027-01-01 00:00',
+      'avail · 15min/1h · 2027-01-01 01:00',
+    ])
+  })
+
   test('pyramidLabel maps pyramid names; custom group carries through', () => {
     const entries = shardSearchEntries(
       [COVERS[1]!],

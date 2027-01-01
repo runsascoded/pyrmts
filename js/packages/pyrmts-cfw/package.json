@@ -13,8 +13,8 @@
   },
   "license": "MIT",
   "author": "Ryan Williams <ryan@runsascoded.com>",
-  "dependencies": {
-    "pyrmts": "workspace:*"
+  "peerDependencies": {
+    "pyrmts": "*"
   },
   "repository": {
     "type": "git",
@@ -23,7 +23,8 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260524.1",
-    "hyparquet-writer": "^0.15.2"
+    "hyparquet-writer": "^0.15.2",
+    "pyrmts": "workspace:*"
   },
   "sideEffects": false
 }

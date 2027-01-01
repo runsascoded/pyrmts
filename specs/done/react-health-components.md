@@ -73,4 +73,12 @@ awair adopted (step 2; its `www` pins `pyrmts` and `pyrmts-react` at `e75c857`).
 
 Tests: `CoverTip` (the tooltip body, now its own component) rendered with `react-dom/server` and compared as exact markup; `coverTipState` bin counts; the formatters; dust labels in `shardSearchEntries`. Ten mutations (extra rows after the key, or called for `extraTips`, or dropped; day-only, seconds-only and per-instant precision; no `UTC`; labels from the start alone; no bins row; bins for non-Duration bins) are all caught. A scratch `.tsx` checked the generic inference: `seg.bytes` types when `tiers` carries it and is an error when it doesn't.
 
-Stays in `specs/` until ctbk adopts (step 3).
+## Final state (2027-01-01)
+
+All three adoption steps are done. pyrmts `main` is `12a6fb6`, dist `79617a7`.
+
+- **awair** (step 2): `www` pins `pyrmts` and `pyrmts-react` at `e75c857`.
+- **ctbk** (step 3): ctbk `9d009eaa`, live on ctbk.dev. `/health` draws its cover bars with `CoverTimeline` and registers `useShardOmnibarEndpoint`; `www` pins `pyrmts`, `pyrmts-geo` and `pyrmts-react` at `79617a7`, and its lockfile holds one `pyrmts`. No ctbk-side tooltip color overrides remain. `gbfs/api` and `gbfs/cascade` move to the same SHA at their next bump.
+- **disky** (not in the original plan): `site` uses `pyrmts-react` too, pinned at `ad35ff8`.
+
+Consumers pinned before `537576d` still get a second `pyrmts` through the old floating `#dist` dependency: awair `www` (`pyrmts@7b19869` beside `e75c857`), disky `site` (`01cb973` beside `ad35ff8`) and crashes `cells-api` (`01cb973` beside `3bf5109`, via `pyrmts-geo`). Each goes away when that consumer repins all its pyrmts packages to one SHA at or after `537576d`.

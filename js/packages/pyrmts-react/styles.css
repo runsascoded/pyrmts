@@ -142,12 +142,13 @@
 .tt-tooltip .tt-tooltip-key {
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
   font-size: 11px;
-  color: #cbd5e1;
+  /* Default: `--pyrmts-tooltip-fg`, faded, so it reads on any `--pyrmts-tooltip-bg`. */
+  color: var(--pyrmts-tooltip-key, color-mix(in srgb, var(--pyrmts-tooltip-fg, #fff) 80%, transparent));
   margin-top: 2px;
   word-break: break-all;
 }
 .tt-tooltip .tt-tooltip-hint {
-  color: #94a3b8;
+  color: var(--pyrmts-tooltip-hint, color-mix(in srgb, var(--pyrmts-tooltip-fg, #fff) 60%, transparent));
   font-size: 10px;
   margin-top: 1px;
 }
